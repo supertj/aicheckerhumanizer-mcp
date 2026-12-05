@@ -2,6 +2,10 @@
 
 A hosted MCP server for [AI Checker Humanizer](https://aicheckerhumanizer.com/). Your assistant can check a draft for AI-written text, rewrite it, and look up your credit balance. For a direct connection, use a Streamable HTTP client and set the `Authorization` header. Requests sent from web pages on other sites are rejected. If your client can launch a local stdio server instead, use the bridge described below.
 
+![AI Checker Humanizer scoring a 158-word sample: overall AI score 100, with nine sentences highlighted as likely AI](docs/detector-result.png)
+
+*The same detector on aicheckerhumanizer.com. `detect_ai_text` returns these scores as JSON: the overall score and label, plus a score for each sentence in English and Portuguese.*
+
 - Endpoint: `https://aicheckerhumanizer.com/api/mcp`
 - Transport: Streamable HTTP
 - Auth: `Authorization: Bearer ach_live_...`
@@ -90,6 +94,13 @@ Make sure Claude Desktop can run `npx` from your Node.js installation. Add this 
 Detection costs 1 credit per scored word when the detector returns a verdict. For each chunk that's rewritten successfully, humanizing costs 5 credits per word in the original chunk. Chunks shorter than 10 words are billed as 10. At $10 for 250,000 Starter credits, that's $0.04 per 1,000 scored words or $0.20 per 1,000 billable rewrite words. Larger packs give you more credits per dollar. Purchased credits expire after 365 days.
 
 MCP and REST share one API key and one credit balance. Word limits, concurrency limits and idempotency work the same way on both.
+
+## LangChain and Hermes Agent
+
+The same API key works with two other integrations in this repository:
+
+- [`langchain/`](langchain/): the `langchain-aicheckerhumanizer` package on [PyPI](https://pypi.org/project/langchain-aicheckerhumanizer/). `AICheckerHumanizerToolkit` gives you detection, rewriting and result lookup as LangChain tools, with sync and async calls.
+- [`hermes/`](hermes/): a plugin for Hermes Agent with the same four tools as the MCP server. Install it with `hermes plugins install 'https://github.com/supertj/aicheckerhumanizer-mcp#hermes'`.
 
 ## Links
 
