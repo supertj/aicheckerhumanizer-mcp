@@ -2,13 +2,29 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.supertj/aicheckerhumanizer",
   "title": "AI Checker Humanizer",
-  "description": "Check for AI writing and humanize text. Get sentence scores in English and Portuguese.",
+  "description": "Check drafts for AI writing in English, Portuguese, Spanish or French, and humanize what you pick.",
   "websiteUrl": "https://aicheckerhumanizer.com/ai-detector-api",
   "repository": {
     "url": "https://github.com/supertj/aicheckerhumanizer-mcp",
     "source": "github"
   },
-  "version": "1.0.0",
+  "icons": [
+    {
+      "src": "https://aicheckerhumanizer.com/icon.svg",
+      "mimeType": "image/svg+xml",
+      "sizes": [
+        "any"
+      ]
+    },
+    {
+      "src": "https://aicheckerhumanizer.com/apple-icon.png",
+      "mimeType": "image/png",
+      "sizes": [
+        "180x180"
+      ]
+    }
+  ],
+  "version": "1.0.1",
   "remotes": [
     {
       "type": "streamable-http",
