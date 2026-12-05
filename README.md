@@ -4,22 +4,24 @@ A hosted MCP server for [AI Checker Humanizer](https://aicheckerhumanizer.com/).
 
 ![AI Checker Humanizer scoring a 158-word sample: overall AI score 100, with nine sentences highlighted as likely AI](docs/detector-result.png)
 
-*The screenshot shows the web detector. `detect_ai_text` returns the same kind of result as JSON: a score and label when there's a verdict, and for English and Portuguese, sentence scores when available.*
+*The web detector highlights individual sentences. Through MCP, `detect_ai_text` returns its results as JSON.*
 
 - Endpoint: `https://aicheckerhumanizer.com/api/mcp`
 - Transport: Streamable HTTP
 - Auth: `Authorization: Bearer ach_live_...`
 
-Create a key on your [account page](https://aicheckerhumanizer.com/account#api). You get 5,000 trial credits, valid for 30 days, when you create your first API key. You need a verified email that isn't a disposable address, and each account and email address can get the trial once.
+Create your first API key on your [account page](https://aicheckerhumanizer.com/account#api) to get 5,000 trial credits for 30 days. The trial requires a verified email that isn't a disposable address, and it's limited to one per account and one per email address.
 
 ## Tools
 
 | Tool | Arguments | Returns |
 |---|---|---|
 | `detect_ai_text` | `text` (up to 10,000 words), optional `idempotency_key` | When there's a verdict, a 0–100 score and one or more labels. English and Portuguese can also include sentence scores. Spanish and French get an overall score and verdict for the whole text. |
-| `humanize_text` | `text` (up to 3,000 words). Optional: `mode` (`standard` by default, or `academic`, `casual`, `concise`), `strength` (`medium` by default, or `light`, `heavy`), `idempotency_key` | If every paragraph to rewrite is in English and the input has at least 150 English words that make up at least 80% of all words, `strength` has no effect. The call waits up to 50 seconds for a new rewrite and returns the text if it's ready. If the rewrite is still running, pass the returned `taskId` as `task_id` to `get_humanize_result`. |
+| `humanize_text` | `text` (up to 3,000 words). Optional: `mode` (`standard` by default, or `academic`, `casual`, `concise`), `strength` (`medium` by default, or `light`, `heavy`), `idempotency_key` | The call waits up to 50 seconds for a new rewrite and returns the text if it's ready. If the rewrite is still running, pass the returned `taskId` as `task_id` to `get_humanize_result`. |
 | `get_humanize_result` | `task_id` | The task status and any rewritten text. |
 | `get_balance` | none | Credits left and when they expire. |
+
+`strength` has no effect when every paragraph to rewrite is in English and the input has at least 150 English words that make up at least 80% of all words.
 
 Retrying within 24 hours with the same `idempotency_key`, text and options doesn't charge you twice. Retrying a completed check returns the saved result. Retrying an accepted rewrite returns the same task ID. You can fetch the rewritten text for about 70 minutes after submission.
 
