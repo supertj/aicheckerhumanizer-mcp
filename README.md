@@ -4,20 +4,20 @@ A hosted MCP server for [AI Checker Humanizer](https://aicheckerhumanizer.com/).
 
 ![AI Checker Humanizer scoring a 158-word sample: overall AI score 100, with nine sentences highlighted as likely AI](docs/detector-result.png)
 
-*The same detector on aicheckerhumanizer.com. `detect_ai_text` returns these scores as JSON: the overall score and label, plus a score for each sentence in English and Portuguese.*
+*The screenshot shows the web detector. `detect_ai_text` returns the same kind of result as JSON: a score and label when there's a verdict, and for English and Portuguese, sentence scores when available.*
 
 - Endpoint: `https://aicheckerhumanizer.com/api/mcp`
 - Transport: Streamable HTTP
 - Auth: `Authorization: Bearer ach_live_...`
 
-Create a key on your [account page](https://aicheckerhumanizer.com/account#api). Eligible accounts get 5,000 trial credits, valid for 30 days, when they create an API key. You need a verified email that isn't a disposable address, and the trial is available once per account and once per email address.
+Create a key on your [account page](https://aicheckerhumanizer.com/account#api). You get 5,000 trial credits, valid for 30 days, when you create your first API key. You need a verified email that isn't a disposable address, and each account and email address can get the trial once.
 
 ## Tools
 
 | Tool | Arguments | Returns |
 |---|---|---|
-| `detect_ai_text` | `text` (up to 10,000 words), optional `idempotency_key` | When there's a verdict, a 0–100 score and one or more labels. English and Portuguese also get per-sentence scores. Spanish and French get an overall score and verdict for the whole text. |
-| `humanize_text` | `text` (up to 3,000 words). Optional: `mode` (`standard` by default, or `academic`, `casual`, `concise`), `strength` (`medium` by default, or `light`, `heavy`), `idempotency_key` | The call waits up to 50 seconds for a new rewrite and returns the text if it's ready. If the rewrite is still running, pass the returned `taskId` as `task_id` to `get_humanize_result`. |
+| `detect_ai_text` | `text` (up to 10,000 words), optional `idempotency_key` | When there's a verdict, a 0–100 score and one or more labels. English and Portuguese can also include sentence scores. Spanish and French get an overall score and verdict for the whole text. |
+| `humanize_text` | `text` (up to 3,000 words). Optional: `mode` (`standard` by default, or `academic`, `casual`, `concise`), `strength` (`medium` by default, or `light`, `heavy`), `idempotency_key` | If every paragraph to rewrite is in English and the input has at least 150 English words that make up at least 80% of all words, `strength` has no effect. The call waits up to 50 seconds for a new rewrite and returns the text if it's ready. If the rewrite is still running, pass the returned `taskId` as `task_id` to `get_humanize_result`. |
 | `get_humanize_result` | `task_id` | The task status and any rewritten text. |
 | `get_balance` | none | Credits left and when they expire. |
 
@@ -86,7 +86,7 @@ Make sure Claude Desktop can run `npx` from your Node.js installation. Add this 
 ## Example prompts
 
 - "Check this cover letter for AI writing and tell me which sentences scored highest."
-- "Humanize the second paragraph in academic mode with light strength, then run the AI check on the full draft again."
+- "Humanize the second paragraph in academic mode, then check the full draft for AI writing again."
 - "How many API credits do I have left?"
 
 ## Credits
@@ -97,7 +97,7 @@ MCP and REST share one API key and one credit balance. Word limits, concurrency 
 
 ## LangChain and Hermes Agent
 
-The same API key works with two other integrations in this repository:
+This repository also has two integrations that call the REST API directly:
 
 - [`langchain/`](langchain/): the `langchain-aicheckerhumanizer` package on [PyPI](https://pypi.org/project/langchain-aicheckerhumanizer/). `AICheckerHumanizerToolkit` gives you detection, rewriting and result lookup as LangChain tools, with sync and async calls.
 - [`hermes/`](hermes/): a plugin for Hermes Agent with the same four tools as the MCP server. Install it with `hermes plugins install 'https://github.com/supertj/aicheckerhumanizer-mcp#hermes'`.
