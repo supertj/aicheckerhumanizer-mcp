@@ -73,16 +73,6 @@
     return selection ? selection.toString() : '';
   }
 
-  /** A random UUID v4. crypto.randomUUID only exists on HTTPS pages; getRandomValues works everywhere. */
-  function newIdempotencyKey(cryptoApi) {
-    const bytes = new Uint8Array(16);
-    cryptoApi.getRandomValues(bytes);
-    bytes[6] = (bytes[6] & 0x0f) | 0x40;
-    bytes[8] = (bytes[8] & 0x3f) | 0x80;
-    const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
-    return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
-  }
-
   /** Seconds from a Retry-After header (seconds or HTTP date), falling back to the body's retryAfter. */
   function retryAfterSeconds(headerText, body, now) {
     const match = /^retry-after:[ \t]*(.+?)[ \t]*$/im.exec(headerText || '');
@@ -166,7 +156,7 @@
         return { type: 'notice', message: 'This text mixes languages, and none of them is long enough for a verdict on its own. No credits were used.', retry: null };
       case 'too_many_unscored':
         // The API saves this answer under the idempotency key, so a retry needs a new key to run again.
-        return { type: 'notice', message: "We couldn't score enough of this text. No credits were used. Try again.", retry: 'new' };
+        return { type: 'notice', message: "The detector couldn't score enough of this text. No credits were used. Try again.", retry: 'new' };
       default:
         return { type: 'notice', message: 'No verdict for this text. No credits were used.', retry: null };
     }
@@ -353,7 +343,7 @@
   }
 
   const core = {
-    API_KEY_PATTERN, isolatedFromPage, fingerprint, readSelection, newIdempotencyKey, retryAfterSeconds, formatWait,
+    API_KEY_PATTERN, isolatedFromPage, fingerprint, readSelection, retryAfterSeconds, formatWait,
     interpretResponse, postDetect, checkText,
   };
 
@@ -552,10 +542,13 @@
 
   function openWebDetector(text, detail) {
     let opened = false;
+    const token = panelToken;
     const open = (confirmed) => {
       if (opened) return;
       opened = true;
       GM_openInTab(DETECTOR_URL, { active: true, insert: true });
+      // Don't replace something the panel started showing in the meantime.
+      if (token !== panelToken) return;
       showMessage(
         confirmed
           ? 'Copied the selected text. Paste it into the AI detector in the new tab.'
@@ -618,12 +611,17 @@
   }
 
   function saveRequest(job) {
-    GM_setValue(REQUEST_ID_PREFIX + job.print, { id: job.idempotencyKey, at: job.createdAt, retryAt: job.retryAt });
+    GM_setValue(REQUEST_ID_PREFIX + job.print, { id: job.idempotencyKey, at: job.createdAt, retryAt: job.retryAt, gen: job.gen });
   }
 
-  function forgetRequestId(job) {
-    const entry = GM_getValue(REQUEST_ID_PREFIX + job.print, null);
-    if (entry && entry.id === job.idempotencyKey) GM_deleteValue(REQUEST_ID_PREFIX + job.print);
+  /**
+   * The request ID is derived from the key and text, the current replay-window slot and a generation
+   * number, rather than drawn at random. Two tabs that check the same text before their storage has
+   * synced compute the same ID, so the API treats them as one request. Slots are as long as the
+   * window, so every use of one ID falls within the API's 24 hours.
+   */
+  function requestKey(print, generation) {
+    return 'us-' + print + '-' + Math.floor(Date.now() / RETRY_WINDOW_MS).toString(36) + '-' + generation;
   }
 
   /** Removes saved request IDs past the replay window (or all of them), so storage doesn't grow. */
@@ -635,14 +633,21 @@
     });
   }
 
-  /** The job for this key and text: rebuilt from a saved request ID when there is one, otherwise new. */
-  function jobFor(text, apiKey, fresh) {
+  /**
+   * The job for this key and text at a generation (at least `minimumGeneration`): the saved one when it
+   * matches, otherwise a new one. A generation moves on only after an answer that a replay would just
+   * repeat (too much unscored, or a conflicting request), so a fresh check needs a fresh ID.
+   */
+  function jobFor(text, apiKey, minimumGeneration) {
     const id = apiKey + '\n' + text;
     const print = fingerprint(id);
-    const reuse = fresh ? null : savedRequest(print);
+    const saved = savedRequest(print);
+    const savedGeneration = saved && typeof saved.gen === 'number' ? saved.gen : 0;
+    const generation = Math.max(minimumGeneration || 0, savedGeneration);
+    const reuse = saved && savedGeneration === generation ? saved : null;
     const job = {
-      id: id, print: print, text: text, apiKey: apiKey,
-      idempotencyKey: reuse ? reuse.id : newIdempotencyKey(crypto),
+      id: id, print: print, text: text, apiKey: apiKey, gen: generation,
+      idempotencyKey: reuse ? reuse.id : requestKey(print, generation),
       createdAt: reuse ? reuse.at : Date.now(),
       retryAt: reuse && typeof reuse.retryAt === 'number' ? reuse.retryAt : 0,
       request: null, lastOutcome: null,
@@ -674,13 +679,15 @@
         if (outcome.retry === 'same') {
           // The check may have gone through: keep its request ID for the next try on the same text.
           job.retryAt = Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0);
-          // Saved too, so a reload during the wait doesn't send the request early.
-          if (savedRequest(job.print)) saveRequest(job);
+          // Saved too, so a reload during the wait doesn't send the request early. Only while the saved
+          // entry is still this request's: a newer one for the same text must not be overwritten.
+          const saved = savedRequest(job.print);
+          if (saved && saved.id === job.idempotencyKey) saveRequest(job);
         } else {
           if (jobs.get(job.id) === job) jobs.delete(job.id);
           // The API saved an answer under this ID that a retry would only replay (no verdict because too
-          // much went unscored, or a conflicting request): the next check of this text needs a new ID.
-          if (outcome.retry === 'new') forgetRequestId(job);
+          // much went unscored, or a conflicting request): move this text on to the next generation.
+          if (outcome.retry === 'new') jobFor(job.text, job.apiKey, job.gen + 1);
         }
         return outcome;
       });
@@ -721,7 +728,7 @@
       return;
     }
     if (mode === 'same') resend(job);
-    else startCheck(jobFor(job.text, apiKey, true));
+    else startCheck(jobFor(job.text, apiKey, job.gen + 1));
   }
 
   /** The node the selection lives in: the focused text field, or where the page selection starts. */
@@ -760,7 +767,7 @@
       return;
     }
     pruneRequestIds(false);
-    const job = jobFor(text, apiKey, false);
+    const job = jobFor(text, apiKey, 0);
     if (Date.now() < job.retryAt) {
       jobs.set(job.id, job);
       resend(job);

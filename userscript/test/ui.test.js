@@ -7,7 +7,6 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
-const { webcrypto } = require('node:crypto');
 const { TEXT, detectResult, apiError, ok } = require('./helpers');
 
 const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'ai-detector-selected-text.user.js'), 'utf8');
@@ -58,6 +57,7 @@ function load(options) {
   const menu = {};
   const opened = [];
   const clipboard = [];
+  const heldClipboard = [];
   let selection = TEXT;
   let promptAnswer = null;
   let clock = Date.parse('2026-12-10T12:00:00Z');
@@ -78,11 +78,14 @@ function load(options) {
     GM_listValues: () => Object.keys(store),
     GM_registerMenuCommand: (name, callback) => { menu[name] = callback; },
     GM_openInTab: (url) => opened.push(url),
-    GM_setClipboard: (text, type, done) => { clipboard.push(text); if (done) done(); },
+    GM_setClipboard: (text, type, done) => {
+      clipboard.push(text);
+      if (options && options.holdClipboard) heldClipboard.push(done);
+      else if (done) done();
+    },
     GM_xmlhttpRequest: (details) => { requests.push(details); return { abort() {} }; },
     document,
     window: { prompt: () => promptAnswer },
-    crypto: webcrypto,
     Date: FakeDate,
     // Unanswered requests keep a 75-second deadline timer; don't let it hold the test run open.
     setTimeout: (callback, ms) => setTimeout(callback, ms).unref(),
@@ -101,6 +104,7 @@ function load(options) {
   return {
     store, requests, keyReads, menu, opened, clipboard, text, document,
     select(value) { selection = value; },
+    releaseClipboard() { heldClipboard.splice(0).forEach((done) => done()); },
     answerPrompt(value) { promptAnswer = value; },
     advance(ms) { clock += ms; },
     button(label) {
@@ -401,4 +405,36 @@ test('two tabs checking different text keep both request IDs', async () => {
   tabOne.menu[CHECK]();
   tabTwo.menu[CHECK]();
   assert.equal(Object.keys(store).filter((name) => name.startsWith('requestId:')).length, 2);
+});
+
+test('two tabs whose storage has not synced yet send the same request ID for the same text', () => {
+  const tabOne = load({ apiKey: KEY_A });
+  const tabTwo = load({ apiKey: KEY_A });
+  tabOne.menu[CHECK]();
+  tabTwo.menu[CHECK]();
+  const id = tabOne.requests[0].headers['Idempotency-Key'];
+  assert.equal(tabTwo.requests[0].headers['Idempotency-Key'], id);
+  assert.match(id, /^[\x21-\x7e]{1,128}$/);
+});
+
+test('after a no-verdict answer, every tab moves on to the same next request ID', async () => {
+  const store = {};
+  const tabOne = load({ apiKey: KEY_A, store });
+  tabOne.menu[CHECK]();
+  await tabOne.reply(0, ok(detectResult({ score: null, verdict: null, reason: 'too_many_unscored', creditsCharged: 0 })));
+  const tabTwo = load({ store });
+  tabTwo.menu[CHECK]();
+  tabOne.button('Try again').dispatch('click');
+  assert.notEqual(tabTwo.requests[0].headers['Idempotency-Key'], tabOne.requests[0].headers['Idempotency-Key']);
+  assert.equal(tabOne.requests[1].headers['Idempotency-Key'], tabTwo.requests[0].headers['Idempotency-Key']);
+});
+
+test('a late clipboard confirmation does not replace a newer panel message', () => {
+  const page = load({ holdClipboard: true });
+  page.menu[CHECK]();
+  page.answerPrompt(KEY_A);
+  page.menu['Set API key']();
+  page.releaseClipboard();
+  assert.match(page.text(), /API key saved/);
+  assert.deepEqual(page.opened, ['https://aicheckerhumanizer.com/ai-detector']);
 });

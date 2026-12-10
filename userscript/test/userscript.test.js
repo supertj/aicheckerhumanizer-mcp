@@ -4,7 +4,6 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { webcrypto } = require('node:crypto');
 const core = require('../ai-detector-selected-text.user.js');
 const { TEXT, SENTENCES, detectResult, apiError, ok, gmRequest, fakeApi } = require('./helpers');
 
@@ -57,12 +56,6 @@ test.describe('readSelection', () => {
     Object.defineProperty(email, 'selectionStart', { get() { throw new Error('InvalidStateError'); } });
     assert.equal(core.readSelection({ activeElement: email, defaultView: pageSelection('page text') }), 'page text');
   });
-});
-
-test('idempotency keys are UUID v4 and valid for the API header', () => {
-  const key = core.newIdempotencyKey(webcrypto);
-  assert.match(key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
-  assert.notEqual(key, core.newIdempotencyKey(webcrypto));
 });
 
 test('isolation check accepts only the isolated modes the managers report', () => {
@@ -248,7 +241,7 @@ test.describe('against a fake API server', () => {
   test('sends the key, JSON body and idempotency key; a retry reuses the key and gets the result', async () => {
     const api = await fakeApi([apiError(503, 'detection_unavailable', { retryAfter: 5 }), ok(detectResult())]);
     try {
-      const options = { baseUrl: api.baseUrl, apiKey: 'ach_live_' + 'a'.repeat(32), text: TEXT, idempotencyKey: core.newIdempotencyKey(webcrypto) };
+      const options = { baseUrl: api.baseUrl, apiKey: 'ach_live_' + 'a'.repeat(32), text: TEXT, idempotencyKey: 'us-test-1' };
       const first = await core.checkText(gmRequest, options, () => NOW);
       assert.equal(first.retry, 'same');
       assert.equal(first.retryAfter, 5);
