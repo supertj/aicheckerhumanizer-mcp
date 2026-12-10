@@ -25,7 +25,7 @@ A check costs 1 credit per word scored, up to 10,000 words per check. You're onl
 ## Good to know
 
 - A verdict needs at least 150 words of English, or 200 words of Spanish, Portuguese or French. English and Portuguese results include sentence highlights. Spanish and French get a verdict for the whole text.
-- If a check fails because of a network or server error, use **Try again** in the panel. The retry carries the same request ID, so a check that already went through isn't charged twice. Checking the same text again within a day, even after reloading the page, brings back the saved result without a new charge.
+- If a check fails because of a network or server error, use **Try again** in the panel. The retry carries the same request ID, so a check that already went through isn't charged twice. Checking the same text again within 23 hours of the first check, even after reloading the page, brings back the saved result without a new charge.
 - The script reads selections in the main page and in text boxes. It doesn't run inside embedded frames, and it can't read text from editors that draw on a canvas, such as Google Docs.
 - Text in password fields is never sent.
 

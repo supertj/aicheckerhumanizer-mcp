@@ -17,6 +17,7 @@
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_deleteValue
+// @grant        GM_listValues
 // @grant        GM_xmlhttpRequest
 // @grant        GM_openInTab
 // @grant        GM_setClipboard
@@ -25,7 +26,7 @@
 // ==/UserScript==
 
 /* jshint esversion: 8 */
-/* globals GM_info, GM_registerMenuCommand, GM_getValue, GM_setValue, GM_deleteValue, GM_xmlhttpRequest, GM_openInTab, GM_setClipboard, module */
+/* globals GM_info, GM_registerMenuCommand, GM_getValue, GM_setValue, GM_deleteValue, GM_listValues, GM_xmlhttpRequest, GM_openInTab, GM_setClipboard, module */
 
 (function () {
   'use strict';
@@ -421,7 +422,8 @@
   // Request IDs by fingerprint of key and text, kept in the manager's storage for the API's replay window.
   // Checking the same text again within that window, even after a reload, reuses the ID: the API then
   // returns the saved result instead of charging again.
-  const REQUEST_IDS_STORAGE = 'requestIds';
+  // One storage value per fingerprint, so tabs writing at the same time never overwrite each other's IDs.
+  const REQUEST_ID_PREFIX = 'requestId:';
   const isolated = isolatedFromPage(typeof GM_info === 'object' ? GM_info : null);
   const NOT_ISOLATED = 'Your userscript manager runs this script inside the page on this site, where the page could read an API key. The script doesn\'t use your key here, so checks open the free web detector instead.';
 
@@ -481,6 +483,9 @@
   /** An open modal dialog makes the rest of the page inert, so the panel has to live inside the top one. */
   function panelParent() {
     if (mountTarget && mountTarget.isConnected && isModal(mountTarget)) return mountTarget;
+    // Opening a modal moves focus into it, so the focused element's modal is usually the top one.
+    const focused = modalAround(document.activeElement);
+    if (focused) return focused;
     try {
       const modals = document.querySelectorAll('dialog:modal');
       // The most recently opened modal is on top; without a selection to go by, the last one in the page is the best guess.
@@ -547,19 +552,21 @@
 
   function openWebDetector(text, detail) {
     let opened = false;
-    const open = () => {
+    const open = (confirmed) => {
       if (opened) return;
       opened = true;
       GM_openInTab(DETECTOR_URL, { active: true, insert: true });
+      showMessage(
+        confirmed
+          ? 'Copied the selected text. Paste it into the AI detector in the new tab.'
+          : 'Opened the AI detector in a new tab. Paste your selection there. If something else gets pasted, copy the selection with Ctrl+C (\u2318C on a Mac) and paste again.',
+        detail || 'To see results here instead, choose "Set API key" in the userscript menu.'
+      );
     };
-    // Tampermonkey calls back once the text is on the clipboard; open the detector after that so
-    // the paste has the selection in it. Managers without the callback get a short fallback wait.
-    GM_setClipboard(text, 'text', open);
-    setTimeout(open, 1000);
-    showMessage(
-      'Copied the selected text. Paste it into the AI detector in the new tab.',
-      detail || 'To see results here instead, choose "Set API key" in the userscript menu.'
-    );
+    // Tampermonkey calls back once the text is on the clipboard, so only then do we say it was copied.
+    // Managers without that callback get a short wait and a message that doesn't promise the copy.
+    GM_setClipboard(text, 'text', () => open(true));
+    setTimeout(() => open(false), 1000);
   }
 
   function renderOutcome(outcome, job) {
@@ -602,40 +609,45 @@
     });
   }
 
-  /** Saved request IDs that are still inside the replay window. */
-  function savedRequestIds() {
-    const saved = GM_getValue(REQUEST_IDS_STORAGE, {});
-    const fresh = {};
-    const now = Date.now();
-    Object.keys(saved && typeof saved === 'object' ? saved : {}).forEach((print) => {
-      const entry = saved[print];
-      if (entry && typeof entry.id === 'string' && typeof entry.at === 'number' && now - entry.at <= RETRY_WINDOW_MS) fresh[print] = entry;
-    });
-    return fresh;
+  /** The saved request for this fingerprint if it's still inside the replay window; expired ones are removed. */
+  function savedRequest(print) {
+    const entry = GM_getValue(REQUEST_ID_PREFIX + print, null);
+    if (entry && typeof entry.id === 'string' && typeof entry.at === 'number' && Date.now() - entry.at <= RETRY_WINDOW_MS) return entry;
+    if (entry !== null) GM_deleteValue(REQUEST_ID_PREFIX + print);
+    return null;
+  }
+
+  function saveRequest(job) {
+    GM_setValue(REQUEST_ID_PREFIX + job.print, { id: job.idempotencyKey, at: job.createdAt, retryAt: job.retryAt });
   }
 
   function forgetRequestId(job) {
-    const saved = savedRequestIds();
-    if (saved[job.print] && saved[job.print].id === job.idempotencyKey) {
-      delete saved[job.print];
-      GM_setValue(REQUEST_IDS_STORAGE, saved);
-    }
+    const entry = GM_getValue(REQUEST_ID_PREFIX + job.print, null);
+    if (entry && entry.id === job.idempotencyKey) GM_deleteValue(REQUEST_ID_PREFIX + job.print);
   }
 
-  /** The job for this key and text: the one on this page, or one rebuilt from a saved request ID, or a new one. */
+  /** Removes saved request IDs past the replay window (or all of them), so storage doesn't grow. */
+  function pruneRequestIds(all) {
+    GM_listValues().forEach((name) => {
+      if (name.indexOf(REQUEST_ID_PREFIX) !== 0) return;
+      if (all) GM_deleteValue(name);
+      else savedRequest(name.slice(REQUEST_ID_PREFIX.length));
+    });
+  }
+
+  /** The job for this key and text: rebuilt from a saved request ID when there is one, otherwise new. */
   function jobFor(text, apiKey, fresh) {
     const id = apiKey + '\n' + text;
     const print = fingerprint(id);
-    const saved = savedRequestIds();
-    const reuse = !fresh && saved[print];
+    const reuse = fresh ? null : savedRequest(print);
     const job = {
       id: id, print: print, text: text, apiKey: apiKey,
       idempotencyKey: reuse ? reuse.id : newIdempotencyKey(crypto),
       createdAt: reuse ? reuse.at : Date.now(),
-      retryAt: 0, request: null, lastOutcome: null,
+      retryAt: reuse && typeof reuse.retryAt === 'number' ? reuse.retryAt : 0,
+      request: null, lastOutcome: null,
     };
-    saved[print] = { id: job.idempotencyKey, at: job.createdAt };
-    GM_setValue(REQUEST_IDS_STORAGE, saved);
+    if (!reuse) saveRequest(job);
     return job;
   }
 
@@ -662,6 +674,8 @@
         if (outcome.retry === 'same') {
           // The check may have gone through: keep its request ID for the next try on the same text.
           job.retryAt = Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0);
+          // Saved too, so a reload during the wait doesn't send the request early.
+          if (savedRequest(job.print)) saveRequest(job);
         } else {
           if (jobs.get(job.id) === job) jobs.delete(job.id);
           // The API saved an answer under this ID that a retry would only replay (no verdict because too
@@ -686,9 +700,11 @@
       showMessage('This check is too old to retry without a new charge. Select the text and choose "Check selected text for AI" to run a new check.');
       return;
     }
-    if (Date.now() < job.retryAt && job.lastOutcome) {
-      // Still inside Retry-After: show the last answer again; its Try again button unlocks when the wait ends.
-      renderOutcome(job.lastOutcome, job);
+    if (Date.now() < job.retryAt) {
+      // Still inside Retry-After: show the last answer again (its Try again button unlocks when the wait
+      // ends), or after a reload, how long is left.
+      if (job.lastOutcome) renderOutcome(job.lastOutcome, job);
+      else showMessage('The detector asked to wait before checking this text again. Try again in ' + formatWait(Math.ceil((job.retryAt - Date.now()) / 1000)) + '.');
       return;
     }
     startCheck(job);
@@ -743,13 +759,20 @@
       resend(earlier);
       return;
     }
-    startCheck(jobFor(text, apiKey, false));
+    pruneRequestIds(false);
+    const job = jobFor(text, apiKey, false);
+    if (Date.now() < job.retryAt) {
+      jobs.set(job.id, job);
+      resend(job);
+      return;
+    }
+    startCheck(job);
   }
 
   /** Forgets every unsettled check and saved request ID: they belong to a key that's no longer used. */
   function forgetChecks() {
     jobs.clear();
-    GM_deleteValue(REQUEST_IDS_STORAGE);
+    pruneRequestIds(true);
   }
 
   function setApiKey() {

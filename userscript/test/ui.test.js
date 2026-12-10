@@ -75,6 +75,7 @@ function load(options) {
     GM_getValue: (key, fallback) => { keyReads.push(key); return key in store ? store[key] : fallback; },
     GM_setValue: (key, value) => { store[key] = value; },
     GM_deleteValue: (key) => { delete store[key]; },
+    GM_listValues: () => Object.keys(store),
     GM_registerMenuCommand: (name, callback) => { menu[name] = callback; },
     GM_openInTab: (url) => opened.push(url),
     GM_setClipboard: (text, type, done) => { clipboard.push(text); if (done) done(); },
@@ -323,7 +324,9 @@ test('the request ID survives a page reload, and the saved IDs hold neither the 
   const second = load({ store });
   second.menu[CHECK]();
   assert.equal(second.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
-  const saved = JSON.stringify(store.requestIds);
+  const savedNames = Object.keys(store).filter((name) => name.startsWith('requestId:'));
+  assert.equal(savedNames.length, 1);
+  const saved = JSON.stringify(savedNames) + JSON.stringify(savedNames.map((name) => store[name]));
   assert.ok(!saved.includes(KEY_A) && !saved.includes('Remote work'));
 });
 
@@ -359,4 +362,43 @@ test('saving a new key forgets unsettled checks made with the old one', async ()
   assert.equal(page.requests.length, 2);
   assert.equal(page.requests[1].headers.Authorization, 'Bearer ' + KEY_B);
   assert.notEqual(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+});
+
+test('the replay window is 23 hours from the first check', async () => {
+  for (const [elapsed, reused] of [[23 * 3600 * 1000 - 60000, true], [23 * 3600 * 1000 + 60000, false]]) {
+    const store = {};
+    const first = load({ apiKey: KEY_A, store });
+    first.menu[CHECK]();
+    await first.reply(0, ok(detectResult()));
+    const later = load({ store });
+    later.advance(elapsed);
+    later.menu[CHECK]();
+    assert.equal(later.requests[0].headers['Idempotency-Key'] === first.requests[0].headers['Idempotency-Key'], reused, String(elapsed));
+  }
+});
+
+test('a reload during Retry-After still waits', async () => {
+  const store = {};
+  const first = load({ apiKey: KEY_A, store });
+  first.menu[CHECK]();
+  await first.reply(0, apiError(429, 'rate_limited', { retryAfter: 600 }));
+  const reloaded = load({ store });
+  reloaded.menu[CHECK]();
+  assert.equal(reloaded.requests.length, 0);
+  assert.match(reloaded.text(), /Try again in 10 minutes/);
+  reloaded.advance(601 * 1000);
+  reloaded.menu[CHECK]();
+  assert.equal(reloaded.requests.length, 1);
+  assert.equal(reloaded.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
+});
+
+test('two tabs checking different text keep both request IDs', async () => {
+  const store = { apiKey: KEY_A };
+  const tabOne = load({ store });
+  const tabTwo = load({ store });
+  tabOne.select('Text in the first tab.');
+  tabTwo.select('Text in the second tab.');
+  tabOne.menu[CHECK]();
+  tabTwo.menu[CHECK]();
+  assert.equal(Object.keys(store).filter((name) => name.startsWith('requestId:')).length, 2);
 });
