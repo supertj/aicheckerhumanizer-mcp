@@ -38,6 +38,7 @@ class DetectAITextTool(Tool):
         yield self.create_text_message(summary(result))
         yield self.create_json_message(result)
         # Dify rejects null variables, so a result without a verdict sets only has_verdict.
-        yield self.create_variable_message("has_verdict", isinstance(result.get("verdict"), dict))
+        # It's 1 or 0 because IF/ELSE nodes in Dify 1.6 compare numbers but not booleans.
+        yield self.create_variable_message("has_verdict", 1 if isinstance(result.get("verdict"), dict) else 0)
         if isinstance(score, int | float) and not isinstance(score, bool):
             yield self.create_variable_message("score", score)

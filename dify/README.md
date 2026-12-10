@@ -9,7 +9,7 @@ Check text for AI writing and rewrite it in a Dify workflow, chatflow or agent. 
 
 | Tool | Input | Output |
 | --- | --- | --- |
-| Detect AI Text (`detect_ai_text`) | `text`, up to 10,000 words. Optional `idempotency_key`. | A 0–100 score for the whole text (higher means more likely AI) and a verdict: `likely_ai`, `mixed` or `likely_human`. English and Portuguese results also give each sentence a score and a color: `ai`, `suspicious`, `human`, `unscored` or `unsupported`. Spanish and French get a whole-text score and verdict, without sentence scores. |
+| Detect AI Text (`detect_ai_text`) | `text`, up to 10,000 words. Optional `idempotency_key`. | A 0–100 score for the whole text (higher means more likely AI) and a verdict: `likely_ai`, `mixed` or `likely_human`. English and Portuguese results can also give each sentence a score and a color: `ai`, `suspicious`, `human`, `unscored` or `unsupported`. Spanish and French get a whole-text score and verdict, without sentence scores. |
 | Humanize Text (`humanize_text`) | `text`, up to 3,000 words. Optional `mode` (`standard`, `academic`, `casual`, `concise`; default `standard`), `strength` (`light`, `medium`, `heavy`; default `medium`) and `idempotency_key`. | The rewritten text, or a task ID if the rewrite is still running after about 90 seconds. |
 | Get Humanize Result (`get_humanize_result`) | `task_id` from Humanize Text. | The task status and the rewritten text once it's ready. Results can be fetched for about 70 minutes after submission. |
 
@@ -23,10 +23,10 @@ Check text for AI writing and rewrite it in a Dify workflow, chatflow or agent. 
 
 Each tool returns the API's JSON response in `json` and a plain-text result in `text`. It also sets these variables for later workflow nodes:
 
-- Detect AI Text: `has_verdict`, and `score` when the API returns one. `text` is a one-line summary such as `AI score 87/100. Verdict: likely_ai.`
+- Detect AI Text: `has_verdict` (1 or 0), and `score` when the API returns one. `text` is a one-line summary such as `AI score 87/100. Verdict: likely_ai.`
 - Humanize Text and Get Humanize Result: `output` (the full rewritten text, empty until it's ready), `status` and `task_id`. `text` is the rewritten text when there is one. If Humanize Text can't check the task's status before it returns, the JSON has `lookupError` and the task ID is still set.
 
-A typical workflow runs Detect AI Text, checks `has_verdict` with an IF/ELSE node, then compares `score` and sends high-scoring text to Humanize Text. An agent can use all three tools; when Humanize Text hands back a task ID, the agent can pass it to Get Humanize Result.
+A typical workflow runs Detect AI Text, checks that `has_verdict` is 1 with an IF/ELSE node, then compares `score` and sends high-scoring text to Humanize Text. An agent can use all three tools; when Humanize Text hands back a task ID, the agent can pass it to Get Humanize Result.
 
 ### Detection
 

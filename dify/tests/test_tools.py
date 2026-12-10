@@ -50,7 +50,7 @@ def test_detect_returns_summary_json_and_score(api, run_tool):
 
     assert result["text"] == ["AI score 87/100. Verdict: likely_ai."]
     assert result["json"] == [DETECTION]
-    assert result["variables"] == {"has_verdict": True, "score": 87}
+    assert result["variables"] == {"has_verdict": 1, "score": 87}
     sent = api.requests[0]
     assert (sent["method"], sent["path"]) == ("POST", "/api/v1/detect")
     assert sent["body"] == {"text": TEXT}
@@ -70,7 +70,7 @@ def test_detect_without_verdict_reports_reason(api, run_tool):
                     "languages": [], "sentences": [], "creditsCharged": 0, "creditsRemaining": 5000})
     result = run_tool("detect_ai_text", {"text": TEXT})
     assert result["text"] == ["No verdict (too_short)."]
-    assert result["variables"] == {"has_verdict": False}
+    assert result["variables"] == {"has_verdict": 0}
 
 
 def test_detect_summarizes_per_language_verdicts(api, run_tool):
@@ -385,3 +385,13 @@ def test_invalid_key_fails_credential_validation(api, registration):
     with pytest.raises(ToolProviderCredentialValidationError, match="invalid or revoked"):
         provider.validate_credentials({"api_key": KEY})
     assert KEY not in str(api.requests[0]["body"])
+
+
+def test_humanize_expired_during_polling_is_an_error(api, run_tool, client_module, clock):
+    api.reply(202, ACCEPTED)
+    api.reply(410, {"error": "result_expired", "message": "The result has expired.", "taskId": TASK_ID,
+                    "status": "completed", "creditsCharged": 215})
+    with pytest.raises(client_module.ApiError) as raised:
+        run_tool("humanize_text", {"text": TEXT})
+    assert raised.value.details["taskStatus"] == "completed"
+    assert raised.value.details["taskId"] == TASK_ID

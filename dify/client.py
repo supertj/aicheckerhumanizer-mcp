@@ -301,6 +301,8 @@ def humanize(key: str, text: str, mode: str, strength: str, idem: str) -> dict[s
         try:
             result, retry_after = get_task(key, task, timeout=min(LOOKUP_TIMEOUT, remaining))
         except ApiError as error:
+            if error.code == "result_expired":
+                raise
             # The task was accepted and can still finish: hand back its ID instead of failing the call.
             pending["lookupError"] = {name: value for name, value in error.details.items() if name != "taskId"}
             return pending

@@ -5,7 +5,7 @@ identity:
     en_US: Detect AI Text
 description:
   human:
-    en_US: Score how likely a text is to be AI-written. English and Portuguese results also score and color each sentence.
+    en_US: Score how likely a text is to be AI-written. English and Portuguese results can also score and color each sentence.
   llm: >-
     Checks whether text was written by AI. Returns a 0-100 score for the whole text (higher means more likely AI),
     a verdict label (likely_ai, mixed or likely_human), and for English and Portuguese a score and color for each
@@ -36,8 +36,8 @@ output_schema:
   type: object
   properties:
     has_verdict:
-      type: boolean
-      description: Whether the text got a verdict. Without one, score is not set and reason in the JSON says why.
+      type: number
+      description: 1 if the text got a verdict, 0 if not. Without one, score may be unset and reason in the JSON says why.
     score:
       type: number
       description: 0-100 AI score for the whole text. Not set when the API returns no score.
