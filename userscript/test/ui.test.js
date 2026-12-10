@@ -33,6 +33,9 @@ class FakeNode {
   addEventListener(type, listener) { (this.listeners[type] = this.listeners[type] || []).push(listener); }
   removeEventListener(type, listener) { this.listeners[type] = (this.listeners[type] || []).filter((item) => item !== listener); }
   attachShadow() { this.shadow = new FakeNode('#shadow-root'); return this.shadow; }
+  get isConnected() { let node = this; while (node.parent) node = node.parent; return node.tagName === 'HTML'; }
+  // `hidden` stands in for anything that takes a node off screen, such as a dialog the page has closed.
+  getClientRects() { return this.hidden ? [] : [{}]; }
   dispatch(type, event) {
     const full = Object.assign({ preventDefault() {}, stopPropagation() {} }, event);
     (this.listeners[type] || []).forEach((listener) => listener(full));
@@ -418,19 +421,59 @@ test('a late clipboard confirmation does not replace a newer panel message', () 
   assert.deepEqual(page.opened, ['https://aicheckerhumanizer.com/ai-detector']);
 });
 
-test('the same text maps to the same request ID, and its retry window restarts after a day', async () => {
+const HOUR = 3600 * 1000;
+const savedRecord = (store) => Object.entries(store).find(([name]) => name.startsWith('requestId:'))[1];
+
+test('after the replay window, the same text gets a new request ID whose retry window starts then', async () => {
   const store = {};
   const first = load({ apiKey: KEY_A, store });
   first.menu[CHECK]();
   await first.reply(0, ok(detectResult()));
-  const firstAt = Object.entries(store).find(([name]) => name.startsWith('requestId:'))[1].at;
-  const nextDay = load({ store });
-  nextDay.advance(24 * 3600 * 1000);
-  nextDay.menu[CHECK]();
-  // The API forgets an ID 24 hours after its first use, so reusing it the next day is a new check.
-  assert.equal(nextDay.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
-  const nextAt = Object.entries(store).find(([name]) => name.startsWith('requestId:'))[1].at;
-  assert.equal(nextAt - firstAt, 24 * 3600 * 1000);
+  const firstId = first.requests[0].headers['Idempotency-Key'];
+  const later = load({ store });
+  later.advance(23.5 * HOUR);
+  later.menu[CHECK]();
+  // The API may still remember the first ID for another half hour, so it must not be reused here.
+  const laterId = later.requests[0].headers['Idempotency-Key'];
+  assert.notEqual(laterId, firstId);
+  await later.fail(0);
+  later.advance(HOUR);
+  later.button('Try again').dispatch('click');
+  assert.equal(later.requests[1].headers['Idempotency-Key'], laterId);
+  // The new ID's window counts from when it was saved, not from a later check that reused it.
+  later.advance(23 * HOUR);
+  later.menu[CHECK]();
+  assert.notEqual(later.requests[2].headers['Idempotency-Key'], laterId);
+});
+
+test('a saved request ID is reused with its original time inside the replay window', async () => {
+  const store = {};
+  const first = load({ apiKey: KEY_A, store });
+  first.menu[CHECK]();
+  await first.fail(0);
+  const firstAt = savedRecord(store).at;
+  const reloaded = load({ store });
+  reloaded.advance(22 * HOUR);
+  reloaded.menu[CHECK]();
+  assert.equal(reloaded.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
+  await reloaded.fail(0);
+  assert.equal(savedRecord(store).at, firstAt);
+  reloaded.advance(2 * HOUR);
+  reloaded.button('Try again').dispatch('click');
+  assert.equal(reloaded.requests.length, 1);
+  assert.match(reloaded.text(), /too old to retry/);
+});
+
+test('saved request records are removed once the API can no longer hold their IDs', async () => {
+  const store = {};
+  const first = load({ apiKey: KEY_A, store });
+  first.menu[CHECK]();
+  await first.reply(0, ok(detectResult()));
+  const later = load({ store });
+  later.select('Some other text.');
+  later.advance(49 * HOUR);
+  later.menu[CHECK]();
+  assert.equal(Object.keys(store).filter((name) => name.startsWith('requestId:')).length, 1);
 });
 
 test('Escape that closes the panel is not passed on to the page', () => {
@@ -443,12 +486,41 @@ test('Escape that closes the panel is not passed on to the page', () => {
   assert.equal(page.text(), '');
 });
 
-test('an answer that arrives after the key was removed leaves nothing in storage', async () => {
+test('removing and adding back the same key keeps the request ID of a check that may have gone through', async () => {
   const page = load({ apiKey: KEY_A });
   page.menu[CHECK]();
   page.menu['Remove API key']();
-  await page.reply(0, ok(detectResult({ score: null, verdict: null, reason: 'too_many_unscored', creditsCharged: 0 })));
-  assert.deepEqual(Object.keys(page.store).filter((name) => name.startsWith('requestId:')), []);
+  await page.fail(0);
+  page.answerPrompt(KEY_A);
+  page.menu['Set API key']();
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+});
+
+test('a fresh retry waits for a Retry-After that another tab saved for the next request ID', async () => {
+  const store = {};
+  const tabOne = load({ apiKey: KEY_A, store });
+  tabOne.menu[CHECK]();
+  await tabOne.reply(0, ok(detectResult({ score: null, verdict: null, reason: 'too_many_unscored', creditsCharged: 0 })));
+  const tabTwo = load({ store });
+  tabTwo.menu[CHECK]();
+  await tabTwo.reply(0, apiError(429, 'rate_limited', { retryAfter: 600 }));
+  tabOne.button('Try again').dispatch('click');
+  assert.equal(tabOne.requests.length, 1);
+  assert.match(tabOne.text(), /check this text again in 10 minutes/);
+});
+
+test('Escape is left to the page while the panel is hidden', () => {
+  const page = load();
+  page.menu[CHECK]();
+  const [host] = findAll(page.document.documentElement, (node) => Boolean(node.shadow));
+  host.hidden = true;
+  let prevented = false;
+  page.document.dispatch('keydown', { key: 'Escape', preventDefault() { prevented = true; } });
+  assert.equal(prevented, false);
+  host.hidden = false;
+  assert.ok(page.text().length > 0);
 });
 
 test('a late failure keeps a later Retry-After deadline saved by another tab', async () => {

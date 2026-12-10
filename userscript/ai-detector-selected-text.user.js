@@ -43,6 +43,10 @@
   const CHARS_PER_WORD_LIMIT = 8;
   // Same-key retries are only safe while the API remembers the key (24 hours); stop a little earlier.
   const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
+  // A saved request ID can be first sent up to RETRY_WINDOW_MS after it was saved, and the API remembers it
+  // for 24 hours after that. Its record is kept until both have passed, so a later check never reuses an
+  // ID the API may still hold under an older first use.
+  const RECORD_LIFETIME_MS = 48 * 60 * 60 * 1000;
 
   const VERDICT_LABELS = { likely_ai: 'Likely AI-written', mixed: 'Mixed', likely_human: 'Likely human-written' };
   const LANGUAGE_NAMES = { en: 'English', es: 'Spanish', pt: 'Portuguese', fr: 'French' };
@@ -414,13 +418,13 @@
   // returns the saved result instead of charging again.
   // One storage value per fingerprint, so tabs writing at the same time never overwrite each other's IDs.
   const REQUEST_ID_PREFIX = 'requestId:';
-  // Bumped when the key is replaced or removed: answers that arrive later for older checks don't write to storage.
-  let storageEpoch = 0;
   const isolated = isolatedFromPage(typeof GM_info === 'object' ? GM_info : null);
   const NOT_ISOLATED = 'Your userscript manager runs this script inside the page on this site, where the page could read an API key. The script doesn\'t use your key here, so checks open the free web detector instead.';
 
   function onKeydown(event) {
     if (event.key !== 'Escape') return;
+    // A panel the user can't see (say, inside a dialog the page has closed) leaves Escape to the page.
+    if (!host || !host.isConnected || !host.getClientRects().length) return;
     // This Escape was for the panel: don't let it also close a dialog or form on the page.
     event.preventDefault();
     event.stopPropagation();
@@ -608,12 +612,18 @@
     });
   }
 
-  /** The saved request for this fingerprint if it's still inside the replay window; expired ones are removed. */
-  function savedRequest(print) {
+  /** The saved record for this fingerprint, inside the replay window or not; records past their lifetime are removed. */
+  function requestRecord(print) {
     const entry = GM_getValue(REQUEST_ID_PREFIX + print, null);
-    if (entry && typeof entry.id === 'string' && typeof entry.at === 'number' && Date.now() - entry.at <= RETRY_WINDOW_MS) return entry;
+    if (entry && typeof entry.id === 'string' && typeof entry.at === 'number' && typeof entry.gen === 'number' && Date.now() - entry.at <= RECORD_LIFETIME_MS) return entry;
     if (entry !== null) GM_deleteValue(REQUEST_ID_PREFIX + print);
     return null;
+  }
+
+  /** The saved request for this fingerprint if it's still inside the replay window. */
+  function savedRequest(print) {
+    const entry = requestRecord(print);
+    return entry && Date.now() - entry.at <= RETRY_WINDOW_MS ? entry : null;
   }
 
   function saveRequest(job) {
@@ -623,8 +633,8 @@
   /**
    * The request ID is derived from the key and text and a generation number, rather than drawn at
    * random: two tabs that check the same text before their storage has synced compute the same ID, so
-   * the API treats them as one request. The API remembers an ID for 24 hours from its first use and
-   * treats a later request with it as a new one, so the same ID can safely come back the next day.
+   * the API treats them as one request. Once an ID's replay window has passed, the next check of the
+   * same text moves on to the next generation, so it never reuses an ID the API may still remember.
    */
   function requestKey(print, generation) {
     return 'us-' + print + '-' + generation;
@@ -637,29 +647,29 @@
     return Math.max(job.retryAt || 0, savedRetryAt);
   }
 
-  /** Removes saved request IDs past the replay window (or all of them), so storage doesn't grow. */
-  function pruneRequestIds(all) {
+  /** Removes saved request records past their lifetime, so storage doesn't grow. */
+  function pruneRequestIds() {
     GM_listValues().forEach((name) => {
-      if (name.indexOf(REQUEST_ID_PREFIX) !== 0) return;
-      if (all) GM_deleteValue(name);
-      else savedRequest(name.slice(REQUEST_ID_PREFIX.length));
+      if (name.indexOf(REQUEST_ID_PREFIX) === 0) requestRecord(name.slice(REQUEST_ID_PREFIX.length));
     });
   }
 
   /**
    * The job for this key and text at a generation (at least `minimumGeneration`): the saved one when it
-   * matches, otherwise a new one. A generation moves on only after an answer that a replay would just
-   * repeat (too much unscored, or a conflicting request), so a fresh check needs a fresh ID.
+   * matches, otherwise a new one. A generation moves on after an answer that a replay would just repeat
+   * (too much unscored, or a conflicting request), and once the saved ID's replay window has passed.
+   * A reused ID keeps the time it was first saved, so its retry window never stretches past the API's.
    */
   function jobFor(text, apiKey, minimumGeneration) {
     const id = apiKey + '\n' + text;
     const print = fingerprint(id);
-    const saved = savedRequest(print);
-    const savedGeneration = saved && typeof saved.gen === 'number' ? saved.gen : 0;
+    const record = requestRecord(print);
+    const saved = record && Date.now() - record.at <= RETRY_WINDOW_MS ? record : null;
+    const savedGeneration = record ? (saved ? record.gen : record.gen + 1) : 0;
     const generation = Math.max(minimumGeneration || 0, savedGeneration);
-    const reuse = saved && savedGeneration === generation ? saved : null;
+    const reuse = saved && saved.gen === generation ? saved : null;
     const job = {
-      id: id, print: print, text: text, apiKey: apiKey, gen: generation, epoch: storageEpoch,
+      id: id, print: print, text: text, apiKey: apiKey, gen: generation,
       idempotencyKey: reuse ? reuse.id : requestKey(print, generation),
       createdAt: reuse ? reuse.at : Date.now(),
       retryAt: reuse && typeof reuse.retryAt === 'number' ? reuse.retryAt : 0,
@@ -691,17 +701,16 @@
         job.lastOutcome = outcome;
         if (outcome.retry === 'same') {
           // The check may have gone through: keep its request ID for the next try on the same text.
-          const forgotten = job.epoch !== storageEpoch;
-          job.retryAt = Math.max(forgotten ? job.retryAt : latestRetryAt(job), Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0));
+          job.retryAt = Math.max(latestRetryAt(job), Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0));
           // Saved too, so a reload during the wait doesn't send the request early. Only while the saved
           // entry is still this request's: a newer one for the same text must not be overwritten.
-          const saved = forgotten ? null : savedRequest(job.print);
+          const saved = savedRequest(job.print);
           if (saved && saved.id === job.idempotencyKey) saveRequest(job);
         } else {
           if (jobs.get(job.id) === job) jobs.delete(job.id);
           // The API saved an answer under this ID that a retry would only replay (no verdict because too
           // much went unscored, or a conflicting request): move this text on to the next generation.
-          if (outcome.retry === 'new' && job.epoch === storageEpoch) jobFor(job.text, job.apiKey, job.gen + 1);
+          if (outcome.retry === 'new') jobFor(job.text, job.apiKey, job.gen + 1);
         }
         return outcome;
       });
@@ -732,6 +741,16 @@
     startCheck(job);
   }
 
+  /** Starts a check, unless a Retry-After for its request ID (from any tab) hasn't passed yet. */
+  function run(job) {
+    if (Date.now() < job.retryAt) {
+      jobs.set(job.id, job);
+      resend(job);
+      return;
+    }
+    startCheck(job);
+  }
+
   function retry(job, mode) {
     const apiKey = isolated ? GM_getValue(API_KEY_STORAGE, '') : '';
     // The retry must go out with the key that made the original request; with another account's
@@ -743,7 +762,7 @@
       return;
     }
     if (mode === 'same') resend(job);
-    else startCheck(jobFor(job.text, apiKey, job.gen + 1));
+    else run(jobFor(job.text, apiKey, job.gen + 1));
   }
 
   /** The node the selection lives in: the focused text field, or where the page selection starts. */
@@ -781,21 +800,17 @@
       resend(earlier);
       return;
     }
-    pruneRequestIds(false);
-    const job = jobFor(text, apiKey, 0);
-    if (Date.now() < job.retryAt) {
-      jobs.set(job.id, job);
-      resend(job);
-      return;
-    }
-    startCheck(job);
+    pruneRequestIds();
+    run(jobFor(text, apiKey, 0));
   }
 
-  /** Forgets every unsettled check and saved request ID: they belong to a key that's no longer used. */
+  /**
+   * Forgets the checks in flight on this page: they belong to a key that's no longer used. Saved request
+   * IDs stay until they expire. They're stored by key and text, so they only come back with the same key
+   * and text, where reusing them is what keeps the API from charging twice.
+   */
   function forgetChecks() {
-    storageEpoch += 1;
     jobs.clear();
-    pruneRequestIds(true);
   }
 
   function setApiKey() {
