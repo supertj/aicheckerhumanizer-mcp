@@ -33,7 +33,10 @@ class FakeNode {
   addEventListener(type, listener) { (this.listeners[type] = this.listeners[type] || []).push(listener); }
   removeEventListener(type, listener) { this.listeners[type] = (this.listeners[type] || []).filter((item) => item !== listener); }
   attachShadow() { this.shadow = new FakeNode('#shadow-root'); return this.shadow; }
-  dispatch(type, event) { (this.listeners[type] || []).forEach((listener) => listener(event || {})); }
+  dispatch(type, event) {
+    const full = Object.assign({ preventDefault() {}, stopPropagation() {} }, event);
+    (this.listeners[type] || []).forEach((listener) => listener(full));
+  }
 }
 
 /** Text of a node and its descendants, including closed shadow roots (which textContent skips). */
@@ -334,17 +337,6 @@ test('the request ID survives a page reload, and the saved IDs hold neither the 
   assert.ok(!saved.includes(KEY_A) && !saved.includes('Remote work'));
 });
 
-test('a saved request ID expires after the replay window', async () => {
-  const store = {};
-  const first = load({ apiKey: KEY_A, store });
-  first.menu[CHECK]();
-  await first.reply(0, ok(detectResult()));
-  const later = load({ store });
-  later.advance(24 * 60 * 60 * 1000);
-  later.menu[CHECK]();
-  assert.notEqual(later.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
-});
-
 test('saving the same key again keeps the request ID for a pending retry', async () => {
   const page = load({ apiKey: KEY_A });
   page.menu[CHECK]();
@@ -368,19 +360,6 @@ test('saving a new key forgets unsettled checks made with the old one', async ()
   assert.notEqual(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
 });
 
-test('the replay window is 23 hours from the first check', async () => {
-  for (const [elapsed, reused] of [[23 * 3600 * 1000 - 60000, true], [23 * 3600 * 1000 + 60000, false]]) {
-    const store = {};
-    const first = load({ apiKey: KEY_A, store });
-    first.menu[CHECK]();
-    await first.reply(0, ok(detectResult()));
-    const later = load({ store });
-    later.advance(elapsed);
-    later.menu[CHECK]();
-    assert.equal(later.requests[0].headers['Idempotency-Key'] === first.requests[0].headers['Idempotency-Key'], reused, String(elapsed));
-  }
-});
-
 test('a reload during Retry-After still waits', async () => {
   const store = {};
   const first = load({ apiKey: KEY_A, store });
@@ -389,7 +368,7 @@ test('a reload during Retry-After still waits', async () => {
   const reloaded = load({ store });
   reloaded.menu[CHECK]();
   assert.equal(reloaded.requests.length, 0);
-  assert.match(reloaded.text(), /Try again in 10 minutes/);
+  assert.match(reloaded.text(), /check this text again in 10 minutes/);
   reloaded.advance(601 * 1000);
   reloaded.menu[CHECK]();
   assert.equal(reloaded.requests.length, 1);
@@ -437,4 +416,51 @@ test('a late clipboard confirmation does not replace a newer panel message', () 
   page.releaseClipboard();
   assert.match(page.text(), /API key saved/);
   assert.deepEqual(page.opened, ['https://aicheckerhumanizer.com/ai-detector']);
+});
+
+test('the same text maps to the same request ID, and its retry window restarts after a day', async () => {
+  const store = {};
+  const first = load({ apiKey: KEY_A, store });
+  first.menu[CHECK]();
+  await first.reply(0, ok(detectResult()));
+  const firstAt = Object.entries(store).find(([name]) => name.startsWith('requestId:'))[1].at;
+  const nextDay = load({ store });
+  nextDay.advance(24 * 3600 * 1000);
+  nextDay.menu[CHECK]();
+  // The API forgets an ID 24 hours after its first use, so reusing it the next day is a new check.
+  assert.equal(nextDay.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
+  const nextAt = Object.entries(store).find(([name]) => name.startsWith('requestId:'))[1].at;
+  assert.equal(nextAt - firstAt, 24 * 3600 * 1000);
+});
+
+test('Escape that closes the panel is not passed on to the page', () => {
+  const page = load();
+  page.menu[CHECK]();
+  let prevented = false;
+  let stopped = false;
+  page.document.dispatch('keydown', { key: 'Escape', preventDefault() { prevented = true; }, stopPropagation() { stopped = true; } });
+  assert.ok(prevented && stopped);
+  assert.equal(page.text(), '');
+});
+
+test('an answer that arrives after the key was removed leaves nothing in storage', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  page.menu['Remove API key']();
+  await page.reply(0, ok(detectResult({ score: null, verdict: null, reason: 'too_many_unscored', creditsCharged: 0 })));
+  assert.deepEqual(Object.keys(page.store).filter((name) => name.startsWith('requestId:')), []);
+});
+
+test('a late failure keeps a later Retry-After deadline saved by another tab', async () => {
+  const store = {};
+  const tabOne = load({ apiKey: KEY_A, store });
+  const tabTwo = load({ store });
+  tabOne.menu[CHECK]();
+  tabTwo.menu[CHECK]();
+  await tabTwo.reply(0, apiError(429, 'rate_limited', { retryAfter: 600 }));
+  await tabOne.fail(0);
+  const reloaded = load({ store });
+  reloaded.menu[CHECK]();
+  assert.equal(reloaded.requests.length, 0);
+  assert.match(reloaded.text(), /check this text again in 10 minutes/);
 });

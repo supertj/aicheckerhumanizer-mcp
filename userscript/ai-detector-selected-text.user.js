@@ -414,11 +414,17 @@
   // returns the saved result instead of charging again.
   // One storage value per fingerprint, so tabs writing at the same time never overwrite each other's IDs.
   const REQUEST_ID_PREFIX = 'requestId:';
+  // Bumped when the key is replaced or removed: answers that arrive later for older checks don't write to storage.
+  let storageEpoch = 0;
   const isolated = isolatedFromPage(typeof GM_info === 'object' ? GM_info : null);
   const NOT_ISOLATED = 'Your userscript manager runs this script inside the page on this site, where the page could read an API key. The script doesn\'t use your key here, so checks open the free web detector instead.';
 
   function onKeydown(event) {
-    if (event.key === 'Escape') closePanel();
+    if (event.key !== 'Escape') return;
+    // This Escape was for the panel: don't let it also close a dialog or form on the page.
+    event.preventDefault();
+    event.stopPropagation();
+    closePanel();
   }
 
   function closePanel() {
@@ -615,13 +621,20 @@
   }
 
   /**
-   * The request ID is derived from the key and text, the current replay-window slot and a generation
-   * number, rather than drawn at random. Two tabs that check the same text before their storage has
-   * synced compute the same ID, so the API treats them as one request. Slots are as long as the
-   * window, so every use of one ID falls within the API's 24 hours.
+   * The request ID is derived from the key and text and a generation number, rather than drawn at
+   * random: two tabs that check the same text before their storage has synced compute the same ID, so
+   * the API treats them as one request. The API remembers an ID for 24 hours from its first use and
+   * treats a later request with it as a new one, so the same ID can safely come back the next day.
    */
   function requestKey(print, generation) {
-    return 'us-' + print + '-' + Math.floor(Date.now() / RETRY_WINDOW_MS).toString(36) + '-' + generation;
+    return 'us-' + print + '-' + generation;
+  }
+
+  /** The latest Retry-After deadline for this request, including one another tab saved. */
+  function latestRetryAt(job) {
+    const saved = savedRequest(job.print);
+    const savedRetryAt = saved && saved.id === job.idempotencyKey && typeof saved.retryAt === 'number' ? saved.retryAt : 0;
+    return Math.max(job.retryAt || 0, savedRetryAt);
   }
 
   /** Removes saved request IDs past the replay window (or all of them), so storage doesn't grow. */
@@ -646,7 +659,7 @@
     const generation = Math.max(minimumGeneration || 0, savedGeneration);
     const reuse = saved && savedGeneration === generation ? saved : null;
     const job = {
-      id: id, print: print, text: text, apiKey: apiKey, gen: generation,
+      id: id, print: print, text: text, apiKey: apiKey, gen: generation, epoch: storageEpoch,
       idempotencyKey: reuse ? reuse.id : requestKey(print, generation),
       createdAt: reuse ? reuse.at : Date.now(),
       retryAt: reuse && typeof reuse.retryAt === 'number' ? reuse.retryAt : 0,
@@ -678,16 +691,17 @@
         job.lastOutcome = outcome;
         if (outcome.retry === 'same') {
           // The check may have gone through: keep its request ID for the next try on the same text.
-          job.retryAt = Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0);
+          const forgotten = job.epoch !== storageEpoch;
+          job.retryAt = Math.max(forgotten ? job.retryAt : latestRetryAt(job), Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0));
           // Saved too, so a reload during the wait doesn't send the request early. Only while the saved
           // entry is still this request's: a newer one for the same text must not be overwritten.
-          const saved = savedRequest(job.print);
+          const saved = forgotten ? null : savedRequest(job.print);
           if (saved && saved.id === job.idempotencyKey) saveRequest(job);
         } else {
           if (jobs.get(job.id) === job) jobs.delete(job.id);
           // The API saved an answer under this ID that a retry would only replay (no verdict because too
           // much went unscored, or a conflicting request): move this text on to the next generation.
-          if (outcome.retry === 'new') jobFor(job.text, job.apiKey, job.gen + 1);
+          if (outcome.retry === 'new' && job.epoch === storageEpoch) jobFor(job.text, job.apiKey, job.gen + 1);
         }
         return outcome;
       });
@@ -707,11 +721,12 @@
       showMessage('This check is too old to retry without a new charge. Select the text and choose "Check selected text for AI" to run a new check.');
       return;
     }
+    job.retryAt = latestRetryAt(job);
     if (Date.now() < job.retryAt) {
       // Still inside Retry-After: show the last answer again (its Try again button unlocks when the wait
       // ends), or after a reload, how long is left.
       if (job.lastOutcome) renderOutcome(job.lastOutcome, job);
-      else showMessage('The detector asked to wait before checking this text again. Try again in ' + formatWait(Math.ceil((job.retryAt - Date.now()) / 1000)) + '.');
+      else showMessage('You can check this text again in ' + formatWait(Math.ceil((job.retryAt - Date.now()) / 1000)) + '.');
       return;
     }
     startCheck(job);
@@ -778,6 +793,7 @@
 
   /** Forgets every unsettled check and saved request ID: they belong to a key that's no longer used. */
   function forgetChecks() {
+    storageEpoch += 1;
     jobs.clear();
     pruneRequestIds(true);
   }
