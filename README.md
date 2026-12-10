@@ -97,7 +97,7 @@ Detection costs 1 credit per scored word when the detector returns a verdict. Fo
 
 MCP and REST share one API key and one credit balance. Word limits, concurrency limits and idempotency work the same way on both.
 
-## LangChain and Hermes Agent
+## Other integrations
 
 This repository also has integrations that call the REST API directly:
 

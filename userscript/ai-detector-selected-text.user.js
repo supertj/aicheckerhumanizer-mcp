@@ -38,6 +38,10 @@
   // The detect endpoint answers synchronously and can take up to 60 seconds.
   const REQUEST_TIMEOUT_MS = 70000;
   const MAX_WORDS = 10000;
+  // The API also caps characters at 8 per allowed word (site/lib/engine/text checkLength).
+  const CHARS_PER_WORD_LIMIT = 8;
+  // Same-key retries are only safe while the API remembers the key (24 hours); stop a little earlier.
+  const RETRY_WINDOW_MS = 23 * 60 * 60 * 1000;
 
   const VERDICT_LABELS = { likely_ai: 'Likely AI-written', mixed: 'Mixed', likely_human: 'Likely human-written' };
   const LANGUAGE_NAMES = { en: 'English', es: 'Spanish', pt: 'Portuguese', fr: 'French' };
@@ -121,8 +125,12 @@
   /** Turns a detected result (HTTP 200 with a verdict) into what the panel shows. */
   function describeResult(body, text) {
     const verdict = body.verdict;
-    const lines = verdict.basis === 'per_language' && Array.isArray(verdict.parts)
-      ? verdict.parts.map((part) => languageName(part.language) + ' (' + formatNumber(part.words) + ' words): ' + verdictLabel(part.label))
+    const parts = verdict.basis === 'per_language' && Array.isArray(verdict.parts)
+      ? verdict.parts.filter((part) => part && typeof part === 'object' && typeof part.label === 'string')
+      : null;
+    if (parts ? parts.length === 0 : typeof verdict.label !== 'string') return null;
+    const lines = parts
+      ? parts.map((part) => languageName(part.language) + ' (' + formatNumber(part.words) + ' words): ' + verdictLabel(part.label))
       : [verdictLabel(verdict.label)];
     const languages = Array.isArray(body.languages) ? body.languages : [];
     const sentences = Array.isArray(body.sentences) ? body.sentences : [];
@@ -196,8 +204,10 @@
       if (!body || !('score' in body) || !('verdict' in body)) {
         return { type: 'error', message: 'Got an unexpected response. Retry to fetch the result. You won\'t be charged twice.', retry: 'same' };
       }
-      if (body.verdict && typeof body.verdict === 'object') return describeResult(body, text);
-      return noVerdict(body.reason);
+      const result = body.verdict && typeof body.verdict === 'object' ? describeResult(body, text) : null;
+      if (result) return result;
+      if (body.verdict === null) return noVerdict(body.reason);
+      return { type: 'error', message: 'Got an unexpected response. Retry to fetch the result. You won\'t be charged twice.', retry: 'same' };
     }
 
     const code = body && typeof body.error === 'string' ? body.error : null;
@@ -218,8 +228,15 @@
           offerWebDetector: true,
           offerCredits: true,
         };
-      case 'too_long':
-        return { type: 'error', message: 'This selection is ' + formatNumber(body.words) + ' words. One check takes up to ' + formatNumber(typeof body.maxWords === 'number' ? body.maxWords : MAX_WORDS) + ' words.', retry: null };
+      case 'too_long': {
+        const maxWords = typeof body.maxWords === 'number' ? body.maxWords : MAX_WORDS;
+        const maxChars = maxWords * CHARS_PER_WORD_LIMIT;
+        // Too many characters for the word count (long URLs, code, text without spaces).
+        if (typeof body.words === 'number' && body.words <= maxWords && typeof body.chars === 'number' && body.chars > maxChars) {
+          return { type: 'error', message: 'This selection is ' + formatNumber(body.chars) + ' characters. One check takes up to ' + formatNumber(maxChars) + ' characters.', retry: null };
+        }
+        return { type: 'error', message: 'This selection is ' + formatNumber(body.words) + ' words. One check takes up to ' + formatNumber(maxWords) + ' words.', retry: null };
+      }
       case 'language_unsupported':
         return { type: 'error', message: 'None of this text is in a language the detector supports: English, Spanish, Portuguese or French.', retry: null };
       case 'idempotency_conflict':
@@ -254,30 +271,52 @@
   /** Sends one check through GM_xmlhttpRequest (or a stand-in in tests) and resolves with the raw response. */
   function postDetect(request, options) {
     return new Promise((resolve) => {
-      request({
-        method: 'POST',
-        url: options.baseUrl + '/api/v1/detect',
-        headers: {
-          Authorization: 'Bearer ' + options.apiKey,
-          'Content-Type': 'application/json',
-          Accept: 'application/json',
-          'Idempotency-Key': options.idempotencyKey,
-        },
-        data: JSON.stringify({ text: options.text }),
-        timeout: options.timeoutMs || REQUEST_TIMEOUT_MS,
-        // Don't send the user's aicheckerhumanizer.com cookies; the key is the only credential.
-        anonymous: true,
-        onload: (response) => resolve({ status: response.status, responseText: response.responseText, responseHeaders: response.responseHeaders }),
-        onerror: () => resolve({ networkError: true }),
-        onabort: () => resolve({ networkError: true }),
-        ontimeout: () => resolve({ networkError: true, timedOut: true }),
-      });
+      const timeoutMs = options.timeoutMs || REQUEST_TIMEOUT_MS;
+      let settled = false;
+      let handle = null;
+      const finish = (response) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(deadline);
+        resolve(response);
+      };
+      // Tampermonkey's fetch mode (used for anonymous requests) ignores the timeout option, so keep our own deadline.
+      const deadline = setTimeout(() => {
+        finish({ networkError: true, timedOut: true });
+        if (handle && typeof handle.abort === 'function') handle.abort();
+      }, timeoutMs + 5000);
+      try {
+        handle = request({
+          method: 'POST',
+          url: options.baseUrl + '/api/v1/detect',
+          headers: {
+            Authorization: 'Bearer ' + options.apiKey,
+            'Content-Type': 'application/json',
+            Accept: 'application/json',
+            'Idempotency-Key': options.idempotencyKey,
+          },
+          data: JSON.stringify({ text: options.text }),
+          timeout: timeoutMs,
+          // Don't send the user's aicheckerhumanizer.com cookies; the key is the only credential.
+          anonymous: true,
+          onload: (response) => finish({ status: response.status, responseText: response.responseText, responseHeaders: response.responseHeaders }),
+          onerror: () => finish({ networkError: true }),
+          onabort: () => finish({ networkError: true }),
+          ontimeout: () => finish({ networkError: true, timedOut: true }),
+        });
+      } catch (error) {
+        finish({ networkError: true });
+      }
     });
   }
 
   async function checkText(request, options, now) {
     const response = await postDetect(request, options);
-    return interpretResponse(response, options.text, now());
+    try {
+      return interpretResponse(response, options.text, now());
+    } catch (error) {
+      return { type: 'error', message: 'Got an unexpected response. Retry to fetch the result. You won\'t be charged twice.', retry: 'same' };
+    }
   }
 
   const core = {
@@ -339,17 +378,23 @@
 
   let host = null;
   let shadow = null;
-  let currentRun = 0;
+  let container = null;
+  // Every new panel content bumps this, so a late answer can't replace whatever the panel shows now.
+  let panelToken = 0;
+  // The check still waiting for an answer. Running the command again on the same text waits for it
+  // instead of sending a second request that would be charged again.
+  let pending = null;
 
   function onKeydown(event) {
     if (event.key === 'Escape') closePanel();
   }
 
   function closePanel() {
-    currentRun += 1;
+    panelToken += 1;
     if (host) host.remove();
     host = null;
     shadow = null;
+    container = null;
     document.removeEventListener('keydown', onKeydown, true);
   }
 
@@ -360,29 +405,46 @@
     return node;
   }
 
-  /** Shows the panel with fresh content. Server text only ever goes through textContent. */
+  function applyStyles(root) {
+    // A constructed stylesheet isn't blocked by a page's style-src CSP the way a <style> element can be.
+    if (typeof CSSStyleSheet === 'function' && 'adoptedStyleSheets' in root) {
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(STYLE);
+        root.adoptedStyleSheets = [sheet];
+        return;
+      } catch (error) {
+        // Some content-script sandboxes can't adopt stylesheets; fall back to a <style> element.
+      }
+    }
+    root.appendChild(element('style', '', STYLE));
+  }
+
+  /** Shows the panel with new content and returns its token. Server text only ever goes through textContent. */
   function showPanel(fill) {
     if (!host) {
       host = document.createElement('div');
       // A closed shadow root keeps page styles out and page scripts away from the panel's nodes.
       shadow = host.attachShadow({ mode: 'closed' });
+      applyStyles(shadow);
+      container = element('div', 'panel');
+      container.setAttribute('role', 'dialog');
+      container.setAttribute('aria-label', 'AI detector');
+      shadow.appendChild(container);
       document.documentElement.appendChild(host);
       document.addEventListener('keydown', onKeydown, true);
     }
-    while (shadow.firstChild) shadow.removeChild(shadow.firstChild);
-    shadow.appendChild(element('style', '', STYLE));
-    const panel = element('div', 'panel');
-    panel.setAttribute('role', 'dialog');
-    panel.setAttribute('aria-label', 'AI detector');
+    while (container.firstChild) container.removeChild(container.firstChild);
     const head = element('div', 'head');
     head.appendChild(element('div', 'title', 'AI detector'));
     const close = element('button', 'close', '×');
     close.setAttribute('aria-label', 'Close');
     close.addEventListener('click', closePanel);
     head.appendChild(close);
-    panel.appendChild(head);
-    fill(panel);
-    shadow.appendChild(panel);
+    container.appendChild(head);
+    fill(container);
+    panelToken += 1;
+    return panelToken;
   }
 
   function addActions(panel, buttons) {
@@ -443,38 +505,56 @@
       }
       panel.appendChild(element('p', '', outcome.message));
       const buttons = [];
-      if (outcome.retry) {
-        buttons.push({
-          label: 'Try again',
-          primary: true,
-          onClick: () => runCheck(job.text, outcome.retry === 'same' ? job.idempotencyKey : newIdempotencyKey(crypto)),
-        });
-      }
+      if (outcome.retry) buttons.push({ label: 'Try again', primary: true, onClick: () => retry(job, outcome.retry) });
       if (outcome.offerCredits) buttons.push({ label: 'Buy API credits', primary: !outcome.retry, onClick: () => GM_openInTab(ACCOUNT_API_URL, { active: true, insert: true }) });
       if (outcome.offerWebDetector) buttons.push({ label: 'Use the free web detector', onClick: () => openWebDetector(job.text) });
       addActions(panel, buttons);
     });
   }
 
-  function runCheck(text, idempotencyKey) {
-    const apiKey = GM_getValue(API_KEY_STORAGE, '');
-    if (!apiKey) {
-      openWebDetector(text);
-      return;
-    }
-    const run = ++currentRun;
-    const job = { text: text, idempotencyKey: idempotencyKey };
-    showPanel((panel) => {
+  function newJob(text, apiKey) {
+    return { text: text, apiKey: apiKey, idempotencyKey: newIdempotencyKey(crypto), createdAt: Date.now() };
+  }
+
+  /** Shows the loading panel and puts the answer in it, unless the panel moved on to something else first. */
+  function waitFor(entry) {
+    const token = showPanel((panel) => {
       const line = element('p', 'muted');
       line.appendChild(element('span', 'spinner'));
       line.appendChild(document.createTextNode('Checking the selected text…'));
       panel.appendChild(line);
     });
-    checkText(GM_xmlhttpRequest, { baseUrl: SITE, apiKey: apiKey, text: text, idempotencyKey: idempotencyKey }, Date.now)
-      .then((outcome) => {
-        // Ignore answers for a check the user closed or replaced with a newer one.
-        if (run === currentRun) renderOutcome(outcome, job);
-      });
+    entry.request.then((outcome) => {
+      if (token === panelToken) renderOutcome(outcome, entry.job);
+    });
+  }
+
+  function startCheck(job) {
+    const request = checkText(GM_xmlhttpRequest, { baseUrl: SITE, apiKey: job.apiKey, text: job.text, idempotencyKey: job.idempotencyKey }, Date.now)
+      .catch(() => ({ type: 'error', message: 'Something went wrong while checking. Retry to fetch the result. You won\'t be charged twice.', retry: 'same' }));
+    const entry = { job: job, request: request };
+    pending = entry;
+    request.then(() => {
+      if (pending === entry) pending = null;
+    });
+    waitFor(entry);
+  }
+
+  function retry(job, mode) {
+    const apiKey = GM_getValue(API_KEY_STORAGE, '');
+    // The retry must go out with the key that made the original request; with another account's
+    // key the same request ID would start a new, separately charged check.
+    if (apiKey !== job.apiKey) {
+      showMessage(apiKey
+        ? 'Your API key changed after this check started. Select the text and choose "Check selected text for AI" to check it with the new key.'
+        : 'Your API key was removed. Select the text and choose "Check selected text for AI" to open the free web detector.');
+      return;
+    }
+    if (mode === 'same' && Date.now() - job.createdAt > RETRY_WINDOW_MS) {
+      showMessage('This check started more than a day ago, so a retry could be charged again. Select the text and choose "Check selected text for AI" to run a new check.');
+      return;
+    }
+    startCheck(mode === 'same' ? job : newJob(job.text, apiKey));
   }
 
   function checkSelection() {
@@ -487,7 +567,16 @@
       showMessage('Select some text on the page first, then choose "Check selected text for AI" again.');
       return;
     }
-    runCheck(text, newIdempotencyKey(crypto));
+    const apiKey = GM_getValue(API_KEY_STORAGE, '');
+    if (!apiKey) {
+      openWebDetector(text);
+      return;
+    }
+    if (pending && pending.job.text === text && pending.job.apiKey === apiKey) {
+      waitFor(pending);
+      return;
+    }
+    startCheck(newJob(text, apiKey));
   }
 
   function setApiKey() {

@@ -1,0 +1,233 @@
+'use strict';
+
+// Runs the whole userscript (menu commands, panel, retry button) in a VM with a small fake DOM
+// and fake GM_ functions, the way a userscript manager would load it.
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const vm = require('node:vm');
+const { webcrypto } = require('node:crypto');
+const { TEXT, detectResult, apiError, ok } = require('./helpers');
+
+const SOURCE = fs.readFileSync(path.join(__dirname, '..', 'ai-detector-selected-text.user.js'), 'utf8');
+const KEY_A = 'ach_live_' + 'a'.repeat(32);
+const KEY_B = 'ach_live_' + 'b'.repeat(32);
+
+class FakeNode {
+  constructor(tagName) {
+    this.tagName = tagName;
+    this.children = [];
+    this.parent = null;
+    this.listeners = {};
+    this.attributes = {};
+    this.className = '';
+    this.ownText = '';
+  }
+  get firstChild() { return this.children[0] || null; }
+  set textContent(value) { this.children = []; this.ownText = String(value); }
+  get textContent() { return this.ownText + this.children.map((child) => child.textContent).join(''); }
+  appendChild(child) { child.parent = this; this.children.push(child); return child; }
+  removeChild(child) { this.children = this.children.filter((node) => node !== child); child.parent = null; return child; }
+  remove() { if (this.parent) this.parent.removeChild(this); }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  addEventListener(type, listener) { (this.listeners[type] = this.listeners[type] || []).push(listener); }
+  removeEventListener(type, listener) { this.listeners[type] = (this.listeners[type] || []).filter((item) => item !== listener); }
+  attachShadow() { this.shadow = new FakeNode('#shadow-root'); return this.shadow; }
+  dispatch(type, event) { (this.listeners[type] || []).forEach((listener) => listener(event || {})); }
+}
+
+/** Text of a node and its descendants, including closed shadow roots (which textContent skips). */
+function allText(node) {
+  return node.ownText + node.children.map(allText).join('') + (node.shadow ? allText(node.shadow) : '');
+}
+
+function findAll(node, predicate, found) {
+  found = found || [];
+  if (predicate(node)) found.push(node);
+  node.children.forEach((child) => findAll(child, predicate, found));
+  if (node.shadow) findAll(node.shadow, predicate, found);
+  return found;
+}
+
+function load(options) {
+  const store = {};
+  if (options && options.apiKey) store.apiKey = options.apiKey;
+  const requests = [];
+  const menu = {};
+  const opened = [];
+  const clipboard = [];
+  let selection = TEXT;
+  let promptAnswer = null;
+  let clock = Date.parse('2026-12-10T12:00:00Z');
+  const root = new FakeNode('HTML');
+  const document = new FakeNode('#document');
+  document.documentElement = root;
+  document.activeElement = new FakeNode('BODY');
+  document.createElement = (tag) => new FakeNode(tag.toUpperCase());
+  document.createTextNode = (text) => { const node = new FakeNode('#text'); node.textContent = text; return node; };
+  document.defaultView = { getSelection: () => ({ toString: () => selection }) };
+  const FakeDate = { now: () => clock, parse: Date.parse };
+  const context = {
+    GM_info: {},
+    GM_getValue: (key, fallback) => (key in store ? store[key] : fallback),
+    GM_setValue: (key, value) => { store[key] = value; },
+    GM_deleteValue: (key) => { delete store[key]; },
+    GM_registerMenuCommand: (name, callback) => { menu[name] = callback; },
+    GM_openInTab: (url) => opened.push(url),
+    GM_setClipboard: (text) => clipboard.push(text),
+    GM_xmlhttpRequest: (details) => { requests.push(details); return { abort() {} }; },
+    document,
+    window: { prompt: () => promptAnswer },
+    crypto: webcrypto,
+    Date: FakeDate,
+    // Unanswered requests keep a 75-second deadline timer; don't let it hold the test run open.
+    setTimeout: (callback, ms) => setTimeout(callback, ms).unref(),
+    clearTimeout,
+    Promise,
+    JSON,
+    Math,
+    Number,
+    String,
+    Array,
+    Uint8Array,
+    Object,
+  };
+  vm.runInNewContext(SOURCE, context);
+  const text = () => allText(root);
+  return {
+    store, requests, menu, opened, clipboard, text, document,
+    select(value) { selection = value; },
+    answerPrompt(value) { promptAnswer = value; },
+    advance(ms) { clock += ms; },
+    button(label) {
+      const [node] = findAll(root, (item) => item.tagName === 'BUTTON' && allText(item) === label);
+      assert.ok(node, 'no "' + label + '" button in: ' + text());
+      return node;
+    },
+    async fail(index) {
+      requests[index].onerror();
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+    async reply(index, response) {
+      requests[index].onload(response);
+      await new Promise((resolve) => setImmediate(resolve));
+    },
+  };
+}
+
+const CHECK = 'Check selected text for AI';
+
+test('registers the three menu commands', () => {
+  const page = load();
+  assert.deepEqual(Object.keys(page.menu), [CHECK, 'Set API key', 'Remove API key']);
+});
+
+test('without a key, copies the selection and opens the web detector', () => {
+  const page = load();
+  page.menu[CHECK]();
+  assert.deepEqual(page.clipboard, [TEXT]);
+  assert.deepEqual(page.opened, ['https://aicheckerhumanizer.com/ai-detector']);
+  assert.equal(page.requests.length, 0);
+  assert.match(page.text(), /Paste it into the AI detector/);
+});
+
+test('with a key, shows the score and flagged sentences', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  assert.match(page.text(), /Checking the selected text/);
+  assert.equal(page.requests[0].headers.Authorization, 'Bearer ' + KEY_A);
+  await page.reply(0, ok(detectResult()));
+  assert.match(page.text(), /100AI score out of 100/);
+  assert.match(page.text(), /Likely AI sentences \(1\)/);
+});
+
+test('running the command again on the same text while a check is pending sends no second request', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 1);
+  await page.reply(0, ok(detectResult()));
+  assert.match(page.text(), /Likely AI-written/);
+  page.select('Different text to check now.');
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 2);
+});
+
+test('a late answer does not replace a newer panel message', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  page.menu['Remove API key']();
+  await page.reply(0, apiError(503, 'detection_unavailable', { retryAfter: 5 }));
+  assert.match(page.text(), /API key removed/);
+  assert.doesNotMatch(page.text(), /Try again/);
+});
+
+test('Try again resends with the same key and request ID', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.reply(0, apiError(503, 'detection_unavailable', { retryAfter: 5 }));
+  page.button('Try again').dispatch('click');
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+  assert.equal(page.requests[1].headers.Authorization, 'Bearer ' + KEY_A);
+  assert.equal(page.requests[1].data, page.requests[0].data);
+  await page.reply(1, ok(detectResult({ replayed: true })));
+  assert.match(page.text(), /Saved result, no new charge/);
+});
+
+test('Try again refuses to reuse the request ID with a different API key', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.reply(0, apiError(503, 'detection_unavailable', { retryAfter: 5 }));
+  const retry = page.button('Try again');
+  page.answerPrompt(KEY_B);
+  page.menu['Set API key']();
+  retry.dispatch('click');
+  assert.equal(page.requests.length, 1);
+  assert.match(page.text(), /API key changed/);
+});
+
+test('Try again refuses to reuse a request ID older than the replay window', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.fail(0);
+  page.advance(24 * 60 * 60 * 1000);
+  page.button('Try again').dispatch('click');
+  assert.equal(page.requests.length, 1);
+  assert.match(page.text(), /more than a day ago/);
+});
+
+test('a no-verdict retry starts a new check with a new request ID', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.reply(0, ok(detectResult({ score: null, verdict: null, reason: 'too_many_unscored', creditsCharged: 0 })));
+  page.button('Try again').dispatch('click');
+  assert.equal(page.requests.length, 2);
+  assert.notEqual(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+});
+
+test('a rejected key offers the web detector', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.reply(0, apiError(401, 'unauthorized'));
+  page.button('Use the free web detector').dispatch('click');
+  assert.deepEqual(page.clipboard, [TEXT]);
+  assert.deepEqual(page.opened, ['https://aicheckerhumanizer.com/ai-detector']);
+});
+
+test('Set API key rejects text that is not a key', () => {
+  const page = load();
+  page.answerPrompt('sk-not-ours');
+  page.menu['Set API key']();
+  assert.equal(page.store.apiKey, undefined);
+  assert.match(page.text(), /doesn't look like/);
+});
+
+test('Escape closes the panel', () => {
+  const page = load();
+  page.menu[CHECK]();
+  assert.ok(page.text().length > 0);
+  page.document.dispatch('keydown', { key: 'Escape' });
+  assert.equal(page.text(), '');
+});

@@ -4,7 +4,7 @@ The script adds three commands to your userscript manager's menu: **Check select
 
 ## Two ways to use it
 
-**Without an API key.** The script copies your selection to the clipboard and opens the [AI detector](https://aicheckerhumanizer.com/ai-detector) from AI Checker Humanizer in a new tab. Paste the text there to see the score and highlighted sentences. The web version is free for up to 2,000 words and doesn't need an account.
+**Without an API key.** The script copies your selection to the clipboard and opens AI Checker Humanizer's [AI detector](https://aicheckerhumanizer.com/ai-detector) in a new tab. Paste the text there to see the score and highlighted sentences. Without an account, the web version checks up to 2,000 words at a time, 10 times a day, for free.
 
 **With an API key.** The check runs in the background and a small panel opens in the corner of the page. It shows:
 

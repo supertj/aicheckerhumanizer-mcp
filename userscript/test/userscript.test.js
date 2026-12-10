@@ -118,6 +118,13 @@ test.describe('interpretResponse: results', () => {
     assert.equal(mixed.retry, null);
   });
 
+  test('a malformed verdict is treated as an unexpected response', () => {
+    const outcome = interpret(ok(detectResult({ verdict: { basis: 'per_language', parts: [null] } })));
+    assert.equal(outcome.type, 'error');
+    assert.equal(outcome.retry, 'same');
+    assert.equal(interpret(ok(detectResult({ verdict: 'likely_ai' }))).retry, 'same');
+  });
+
   test('a 200 without score and verdict is retried with the same key', () => {
     assert.equal(interpret(ok({ hello: 'world' })).retry, 'same');
     assert.equal(interpret({ status: 200, responseText: '<html>', responseHeaders: '' }).retry, 'same');
@@ -154,6 +161,11 @@ test.describe('interpretResponse: errors', () => {
     const outcome = interpret(apiError(413, 'too_long', { maxWords: 10000, words: 12345, chars: 80000 }));
     assert.match(outcome.message, /12,345 words.*10,000 words/);
     assert.equal(outcome.retry, null);
+  });
+
+  test('413 for too many characters reports the character limit', () => {
+    const outcome = interpret(apiError(413, 'too_long', { maxWords: 10000, words: 900, chars: 95000 }));
+    assert.match(outcome.message, /95,000 characters.*80,000 characters/);
   });
 
   test('422 unsupported language', () => {
@@ -233,6 +245,18 @@ test.describe('against a fake API server', () => {
     } finally {
       await api.close();
     }
+  });
+
+  test('a transport that throws ends as a network error instead of hanging', async () => {
+    const outcome = await core.checkText(() => { throw new Error('blocked'); }, { baseUrl: 'x', apiKey: 'k', text: 'x', idempotencyKey: 'id-1' }, () => NOW);
+    assert.equal(outcome.retry, 'same');
+  });
+
+  test('our own deadline fires when the transport never calls back', async () => {
+    let aborted = false;
+    const outcome = await core.checkText(() => ({ abort() { aborted = true; } }), { baseUrl: 'x', apiKey: 'k', text: 'x', idempotencyKey: 'id-1', timeoutMs: 1 }, () => NOW);
+    assert.match(outcome.message, /No answer/);
+    assert.ok(aborted);
   });
 
   test('a request that never answers ends as a timeout that keeps the key', async () => {
