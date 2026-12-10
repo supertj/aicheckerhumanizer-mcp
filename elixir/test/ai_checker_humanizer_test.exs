@@ -92,7 +92,8 @@ defmodule AiCheckerHumanizerTest do
             plug: {Req.Test, @stub},
             base_url: "http://attacker.example",
             auth: {:bearer, "other"},
-            redirect: true
+            redirect: true,
+            follow_redirects: true
           ]
         )
 
@@ -484,6 +485,43 @@ defmodule AiCheckerHumanizerTest do
                AiCheckerHumanizer.humanize(client(), "Draft.", max_wait: 1_000, poll_interval: 0)
 
       assert error.body["status"] == "running"
+    end
+
+    test "keeps polling when a status check worker is killed" do
+      Req.Test.expect(@stub, &json(&1, 202, task("queued")))
+      Req.Test.expect(@stub, fn _conn -> Process.exit(self(), :kill) end)
+      Req.Test.expect(@stub, &json(&1, 200, task("completed")))
+
+      assert {:ok, %{"status" => "completed"}} =
+               AiCheckerHumanizer.humanize(client(), "Draft.", poll_interval: 0)
+    end
+
+    test "stops the status check worker when the caller exits" do
+      parent = self()
+      Req.Test.expect(@stub, &json(&1, 202, task("queued")))
+
+      Req.Test.expect(@stub, fn conn ->
+        send(parent, {:worker, self()})
+        Process.sleep(5_000)
+        json(conn, 200, task("completed"))
+      end)
+
+      client = client()
+
+      caller =
+        spawn(fn ->
+          receive do
+            :go ->
+              AiCheckerHumanizer.humanize(client, "Draft.", poll_interval: 0, max_wait: 10_000)
+          end
+        end)
+
+      Req.Test.allow(@stub, self(), caller)
+      send(caller, :go)
+      assert_receive {:worker, worker}, 1_000
+      worker_ref = Process.monitor(worker)
+      Process.exit(caller, :kill)
+      assert_receive {:DOWN, ^worker_ref, :process, ^worker, :killed}, 1_000
     end
 
     test "keeps polling when a status check crashes" do

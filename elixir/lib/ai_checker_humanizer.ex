@@ -120,10 +120,13 @@ defmodule AiCheckerHumanizer do
         user_agent: "ai_checker_humanizer-elixir/#{@version}"
       )
       |> Req.merge(opts[:req_options])
-      # Applied last so :req_options and Req's global defaults can't send the key and
-      # text elsewhere or swap the authorization. Redirects are off because Req would
-      # repeat a POST body to the redirect target.
+      # Applied last, over :req_options and Req's global defaults: the base URL and
+      # bearer key can't be replaced, AWS signing (which would replace the
+      # authorization header) is off, and so are redirects, because Req would repeat
+      # a POST body to the redirect target.
       |> Req.merge(base_url: base_url, auth: {:bearer, api_key}, redirect: false, aws_sigv4: nil)
+      # The legacy name takes precedence over :redirect in Req, so remove it.
+      |> Req.Request.drop_options([:follow_redirects])
 
     %__MODULE__{req: req, base_url: base_url}
   end
@@ -319,47 +322,48 @@ defmodule AiCheckerHumanizer do
     end
   end
 
-  # Runs one status check in a separate process so a slow response can't hold the
-  # caller past the deadline. The worker is linked so it stops if the caller dies; it
-  # catches every failure itself, so it can't take the caller down. Req's own retries
-  # are off so the check stays within the deadline.
+  # Runs one status check in a separate, unlinked process so a slow response can't
+  # hold the caller past the deadline and a crash in it can't take the caller down.
+  # A small watcher kills the worker if the caller exits first. Req's own retries are
+  # off so the check stays within the deadline.
   defp timed_fetch(state, task_id) do
     remaining = state.deadline - now()
 
     if remaining <= 0 do
       :deadline
     else
-      # Replies go to an alias, so a reply that arrives after we stop waiting is dropped
-      # instead of sitting in the caller's mailbox.
+      caller = self()
+      # Replies go to an alias, so a reply that arrives after we stop waiting is
+      # dropped instead of sitting in the caller's mailbox.
       reply_to = :erlang.alias()
-      callers = [self() | Process.get(:"$callers", [])]
+      callers = [caller | Process.get(:"$callers", [])]
       receive_timeout = min(remaining, state.client.req.options[:receive_timeout])
       options = [retry: false, receive_timeout: receive_timeout]
 
-      worker =
-        spawn_link(fn ->
+      {worker, monitor} =
+        spawn_monitor(fn ->
           # Lets Req.Test stubs owned by the caller answer this process.
           Process.put(:"$callers", callers)
           send(reply_to, {reply_to, safe_fetch_task(state.client, task_id, options)})
         end)
 
+      spawn(fn -> cancel_if_caller_exits(caller, worker) end)
+
       result =
         receive do
-          {^reply_to, result} -> result
+          {^reply_to, result} ->
+            result
+
+          {:DOWN, ^monitor, :process, ^worker, reason} ->
+            {:error, exception_error({:client_failure, reason})}
         after
-          remaining -> :deadline
+          remaining ->
+            Process.exit(worker, :kill)
+            :deadline
         end
 
       :erlang.unalias(reply_to)
-      Process.unlink(worker)
-      if result == :deadline, do: Process.exit(worker, :kill)
-
-      # A caller that traps exits gets an :EXIT message from the link; drop it.
-      receive do
-        {:EXIT, ^worker, _reason} -> :ok
-      after
-        0 -> :ok
-      end
+      Process.demonitor(monitor, [:flush])
 
       receive do
         {^reply_to, _late} -> :ok
@@ -368,6 +372,16 @@ defmodule AiCheckerHumanizer do
       end
 
       result
+    end
+  end
+
+  defp cancel_if_caller_exits(caller, worker) do
+    caller_ref = Process.monitor(caller)
+    worker_ref = Process.monitor(worker)
+
+    receive do
+      {:DOWN, ^caller_ref, :process, _pid, _reason} -> Process.exit(worker, :kill)
+      {:DOWN, ^worker_ref, :process, _pid, _reason} -> :ok
     end
   end
 
