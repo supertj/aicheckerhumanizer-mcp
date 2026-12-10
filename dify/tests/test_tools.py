@@ -237,6 +237,14 @@ def test_humanize_lookup_error_returns_the_accepted_task(api, run_tool, clock):
     assert "(HTTP 429)" in result["text"][0] and "Wait 60 seconds" in result["text"][0]
 
 
+def test_humanize_lookup_error_with_a_malformed_status_keeps_the_task(api, run_tool, clock):
+    api.reply(202, {**ACCEPTED, "status": ["queued"]})
+    api.reply(503, {"error": "unavailable", "message": "The service is temporarily unavailable."})
+    result = run_tool("humanize_text", {"text": TEXT})
+    assert result["variables"] == {"output": "", "status": "", "task_id": TASK_ID}
+    assert TASK_ID in result["text"][0] and "(HTTP 503)" in result["text"][0]
+
+
 def test_humanize_lookup_network_failure_returns_the_task(api, run_tool, client_module, clock, monkeypatch):
     api.reply(202, ACCEPTED)
     original = client_module.request

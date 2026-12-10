@@ -16,7 +16,7 @@ Check text for AI writing and rewrite it in a Dify workflow, chatflow or agent. 
 ## Setup
 
 1. Create an API key. Sign in to AI Checker Humanizer and add a key in the API section of your account page. The authorization dialog in Dify links to that page. Your first key comes with 5,000 trial credits for 30 days; the trial needs a verified, non-disposable email address and is given once per account and email address. Prices and limits for each endpoint are on the [AI humanizer API](https://aicheckerhumanizer.com/ai-humanizer-api) and [AI detector API](https://aicheckerhumanizer.com/ai-detector-api) pages.
-2. In Dify, install AI Checker Humanizer from the Marketplace. To run your own build instead, package this folder with the Dify plugin CLI (`dify plugin package ./dify`) and upload the resulting `.difypkg` file on the Plugins page with **Install plugin > Local Package File**. A self-hosted Dify accepts an unsigned package only when the plugin daemon's `FORCE_VERIFYING_SIGNATURE` is `false`. Open the plugin's authorization settings and paste the key into **API Key**. Dify checks the key when you save it. The check is a balance lookup and uses no credits.
+2. In Dify, install AI Checker Humanizer from the Marketplace. To run your own build instead, run `dify plugin package ./dify` with the Dify plugin CLI from the repository root, and upload the resulting `.difypkg` file on the Plugins page with **Install plugin > Local Package File**. A self-hosted Dify accepts an unsigned package only when the plugin daemon's `FORCE_VERIFYING_SIGNATURE` is `false`. Open the plugin's authorization settings and paste the key into **API Key**. Dify checks the key when you save it. The check is a balance lookup and uses no credits.
 3. Add the tools to a workflow node or an agent.
 
 ## Usage
@@ -30,7 +30,7 @@ A typical workflow runs Detect AI Text, checks that `has_verdict` is 1 with an I
 
 ### Detection
 
-A verdict needs at least 150 English words, or 200 Spanish, Portuguese or French words. Without a verdict, `reason` in the JSON says why: `too_short`, `too_many_unscored` or `no_language_long_enough`. When the text mixes languages that each have enough words, the verdict has one label per language.
+A verdict needs at least 150 English words, or 200 Spanish, Portuguese or French words. Without a verdict, `reason` in the JSON says why: `too_short`, `too_many_unscored` or `no_language_long_enough`. When the text mixes languages, a language with at least 80% of the scored words and enough words of its own gets the only verdict (`verdict.basis` is `dominant_language`). Otherwise each language with enough words gets its own label in `verdict.parts` (`per_language`).
 
 ### Rewriting
 

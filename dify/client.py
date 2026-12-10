@@ -261,7 +261,7 @@ def rewrite_text(result: dict[str, Any]) -> str:
     status = result.get("status")
     task = result.get("taskId")
     output = result.get("output")
-    if status not in TERMINAL_STATUSES:
+    if not isinstance(status, str) or status not in TERMINAL_STATUSES:
         text = f"The rewrite is still running as task {task}. Call Get Humanize Result with this task ID to get the text."
         lookup = result.get("lookupError")
         if isinstance(lookup, dict):
