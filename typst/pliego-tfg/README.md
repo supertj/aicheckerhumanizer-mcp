@@ -20,7 +20,7 @@ typst watch main.typ
 ```
 
 El proyecto que se crea tiene dos archivos: `main.typ`, con una memoria de
-ejemplo que usa todo lo que ofrece la plantilla, y `referencias.bib`, con las
+ejemplo que muestra las piezas principales de la plantilla, y `referencias.bib`, con las
 obras que cita. Lo más rápido es cambiar los datos de la portada, borrar los
 capítulos de ejemplo y empezar a escribir encima.
 
@@ -85,6 +85,10 @@ capítulos de ejemplo y empezar a escribir encima.
 ...
 ```
 
+El cuerpo tiene que empezar por el primer capítulo: la numeración en
+arábigos arranca en 1 justo después del índice, así que un párrafo suelto
+antes del primer `=` quedaría en la página 1 y el capítulo pasaría a la 2.
+
 Todo lo que va después de `#show: anexos` se numera como anexo. Colócalo
 después de la bibliografía, que es el orden habitual.
 
@@ -117,15 +121,15 @@ Todos son opcionales.
 | `resumen`, `abstract` | `none` | Resumen en español y en inglés, cada uno en su página. |
 | `palabras-clave`, `keywords` | `()` | Listas que se escriben bajo cada resumen. |
 | `indice-figuras`, `indice-tablas` | `auto` | `auto`: solo si hay figuras o tablas. `true` o `false` para forzarlo. |
-| `numerar-titulos` | `true` | Con `false`, los capítulos y secciones no llevan número y las figuras se numeran de forma corrida (1, 2, 3...). |
+| `numerar-titulos` | `true` | Con `false`, los capítulos y secciones no llevan número, las figuras se numeran de forma corrida (1, 2, 3...) y una referencia a un capítulo muestra su título: Capítulo «Metodología». Los anexos conservan su letra. |
 | `doble-cara` | `false` | Composición para imprimir a doble cara. |
 | `fuente` | `"Libertinus Serif"` | Tipo de letra del texto. |
 | `tamano-letra` | `12pt` | Tamaño del texto. |
 | `interlineado` | `1.5` | Interlineado aproximado al de un procesador de texto: `1`, `1.5` o `2`. |
 | `margenes` | `auto` | 2,5 cm arriba, abajo y a la derecha, y 3 cm a la izquierda (o en el lado interior a doble cara). Acepta lo mismo que `margin` en `page`. |
 | `idioma`, `region` | `"es"`, `"es"` | Idioma del texto. Con `region: "mx"`, `"ar"`, `"co"`... se adapta a otras variantes. |
-| `estilo-referencias` | `"apa"` | Estilo de la bibliografía: `"ieee"`, `"chicago-author-date"` o un archivo CSL. |
-| `conjuncion-y` | `true` | Cambia «&» por «y» en las citas y en la lista de referencias. Desactívalo si algún título contiene «&» y quieres conservarlo. |
+| `estilo-referencias` | `"apa"` | Estilo de la bibliografía: `"ieee"`, `"chicago-author-date"`... Para un archivo CSL de tu proyecto, `path("mi-estilo.csl")`. |
+| `conjuncion-y` | `true` | Cambia «&» por «y» entre autores, editores y traductores, en las citas y en la lista de referencias. El «&» de un título o una editorial se mantiene. |
 | `etiquetas` | `(:)` | Cambia los textos fijos, uno a uno (ver abajo). |
 
 ### Textos fijos
@@ -173,12 +177,11 @@ una persona y «Tutores» con varias.
 - Repasa que cada cita del texto esté en la lista de referencias y que no
   sobre ninguna referencia sin citar.
 - Haz una última lectura en voz alta de la introducción y las conclusiones,
-  que es donde el tribunal se fija más. Si en algún momento usaste una
-  herramienta de IA generativa para un borrador, declara ese uso como pida tu
-  centro y pasa el texto por un
-  [detector de IA](https://aicheckerhumanizer.com/es/detector-de-ia) para
-  ver qué párrafos se leen todavía como texto generado y reescribirlos con tu
-  propia voz.
+  que es donde el tribunal se fija más. Si usaste IA generativa en algún
+  borrador, decláralo como pida tu centro. Si te queda la duda de cómo se
+  lee algún apartado, puedes pegarlo en un
+  [detector de IA](https://aicheckerhumanizer.com/es/detector-de-ia), uno
+  cada vez, y rehacer los que salgan con una puntuación alta.
 - El anexo de la memoria de ejemplo tiene una lista de comprobación más
   completa que puedes copiar a tu trabajo.
 

@@ -85,8 +85,8 @@ Esos detalles se suelen dejar para el final, cuando el contenido ya está
 escrito, y es entonces cuando aparecen los problemas: figuras que cambian de
 número al insertar una nueva, un índice que no coincide con las páginas o
 una bibliografía con tres formatos distintos. Este documento parte de la
-idea contraria: resolver la forma al principio para poder dedicar las
-últimas semanas a lo que de verdad cuenta en la evaluación.
+idea contraria: dejar resuelta la forma al principio para dedicar las
+últimas semanas al contenido y a revisar el texto.
 
 == Objetivos
 
@@ -118,7 +118,8 @@ cerrar la propuesta con la persona que tutoriza el trabajo antes de empezar
 a leer en serio, y dejar por escrito qué queda fuera.
 
 La @fig-fases muestra un reparto posible en un cuatrimestre de quince
-semanas. Las fases se solapan a propósito: la revisión bibliográfica no
+semanas.#footnote[La duración real depende del calendario de cada
+universidad; basta con cambiar las semanas de la figura por las del tuyo.] Las fases se solapan a propósito: la revisión bibliográfica no
 termina del todo cuando empieza el diseño del estudio, y la redacción debería
 empezar antes de tener todos los resultados.
 
@@ -243,8 +244,7 @@ segunda se baja al detalle de la frase, la ortografía y las referencias.
 Para las dudas de ortografía y de uso, la referencia es la _Ortografía de
 la lengua española_ @rae-asale2010; para cuestiones de estilo, como la
 escritura de cifras o el uso de la cursiva en los extranjerismos, el _Libro
-de estilo de la lengua española_ @rae2018.#footnote[Las dos obras se pueden
-consultar también en línea, en la web de la Real Academia Española.]
+de estilo de la lengua española_ @rae2018.
 
 == Comprobaciones finales
 

@@ -39,9 +39,9 @@
 // (A, B, C...) y lo que se escribe encima del título y en la cabecera.
 #let _en-anexos = state("pliego-tfg-en-anexos", false)
 
-// Guarda las etiquetas resueltas para que `anexos` las use sin tener que
-// recibirlas otra vez.
-#let _etiquetas-actuales = state("pliego-tfg-etiquetas", _etiquetas-por-defecto)
+// Guarda la configuración que `anexos` necesita (etiquetas y si los
+// títulos van numerados) para no tener que pasársela otra vez.
+#let _config = state("pliego-tfg-config", (etiquetas: _etiquetas-por-defecto, numerar-titulos: true))
 
 #let _fecha-larga(fecha) = {
   if type(fecha) == datetime {
@@ -323,6 +323,7 @@
   show heading.where(level: 1): it => {
     // Con títulos numerados, cada capítulo reinicia la numeración de
     // figuras, tablas, listados de código y ecuaciones (2.1, 2.2...).
+    // Las figuras de tipo propio (kind: "...") se numeran de forma corrida.
     if numerar-titulos {
       counter(figure.where(kind: image)).update(0)
       counter(figure.where(kind: table)).update(0)
@@ -367,33 +368,77 @@
   }
   show heading.where(level: 4): it => {
     set text(size: 1em, weight: "bold", style: "italic")
-    block(above: 1.3em, below: 0.8em, sticky: true, it.body)
+    block(above: 1.3em, below: 0.8em, sticky: true, {
+      if it.numbering != none {
+        counter(heading).display(it.numbering)
+        h(0.6em)
+      }
+      it.body
+    })
+  }
+
+  // Sin numeración, Typst no puede escribir «Capítulo 2» en una referencia
+  // y da error. En ese caso la referencia muestra el título entre comillas
+  // («Capítulo «Metodología»») y enlaza con él.
+  show ref: it => {
+    let destino = it.element
+    if destino == none or destino.func() != heading or destino.numbering != none {
+      return it
+    }
+    let etiqueta = if destino.level > 1 {
+      etiquetas.seccion
+    } else if _en-anexos.at(destino.location()) {
+      etiquetas.anexo
+    } else {
+      etiquetas.capitulo
+    }
+    link(destino.location())[#etiqueta «#destino.body»]
   }
 
   // Figuras, tablas y ecuaciones
   // (Sin títulos numerados, la numeración es corrida: 1, 2, 3...)
-  set figure(numbering: if numerar-titulos { _numerar-por-capitulo("#") } else { "1" })
+  // Solo figuras, tablas y listados de código llevan el número del capítulo.
+  show figure.where(kind: image): set figure(numbering: if numerar-titulos { _numerar-por-capitulo("#") } else { "1" })
+  show figure.where(kind: table): set figure(numbering: if numerar-titulos { _numerar-por-capitulo("#") } else { "1" })
+  show figure.where(kind: raw): set figure(numbering: if numerar-titulos { _numerar-por-capitulo("#") } else { "1" })
   set math.equation(numbering: if numerar-titulos { _numerar-por-capitulo("(#)") } else { "(1)" })
   set figure.caption(separator: [. ])
   show figure.caption: it => {
     set par(first-line-indent: 0pt, justify: false)
-    if it.numbering == none {
-      it.body
-    } else {
-      [*#it.supplement #context it.counter.display(it.numbering)#it.separator*#it.body]
-    }
+    // Un título colocado encima (el de las tablas) no se queda solo al pie
+    // de una página: viaja con el principio de la tabla.
+    block(sticky: it.position == top, {
+      if it.numbering == none {
+        it.body
+      } else {
+        [*#it.supplement #context it.counter.display(it.numbering)#it.separator*#it.body]
+      }
+    })
   }
   // Las tablas llevan el título encima; las figuras, debajo.
   show figure.where(kind: table): set figure.caption(position: top)
+  // Una figura no se parte entre páginas; una tabla larga, sí debe poder.
+  show figure.where(kind: table): set block(breakable: true)
   // Tabla de tres rayas: una arriba, otra bajo la fila de cabecera y otra
-  // al final. La última la pone la caja que envuelve la tabla, porque la
-  // regla de trazo de cada celda no sabe cuántas filas hay.
+  // al final. La regla de trazo de cada celda no sabe cuántas filas hay, así
+  // que la raya final se añade como `table.hline` al final de la tabla. La
+  // tabla se reconstruye una sola vez: si ya termina en una raya, se deja
+  // como está. Así la tabla puede seguir partiéndose entre páginas.
   set table(
     inset: (x: 0.5em, y: 0.45em),
     stroke: (_, y) => if y == 0 { (top: 1pt, bottom: 0.5pt) } else { none },
   )
   show table.cell.where(y: 0): set text(weight: "bold")
-  show table: it => box(stroke: (bottom: 1pt), it)
+  show table: it => {
+    let campos = it.fields()
+    let celdas = campos.remove("children")
+    let _ = campos.remove("label", default: none)
+    if celdas.len() > 0 and celdas.last().func() == table.hline {
+      it
+    } else {
+      table(..campos, ..celdas, table.hline(stroke: 1pt))
+    }
+  }
 
   // Listas y código
   set list(indent: 1em)
@@ -429,12 +474,15 @@
   // Referencias
   set bibliography(style: estilo-referencias, title: etiquetas.referencias)
   show bibliography: set par(first-line-indent: 0pt, justify: false)
-  // En la lista, APA pone ", &" antes del último autor (y " & " entre
-  // traductores o editores); en el texto, " & " entre dos apellidos. En
-  // español va "y" sin coma. Afecta también a un "&" escrito en un título.
+  // En español va "y" sin coma donde APA pone "&". En la lista, el "&"
+  // de los autores va tras una coma («Pérez, A., & López, J.») y el de
+  // editores y traductores va delante de una inicial («E. Ruiz & P. Gil»).
+  // Solo se cambian esas dos formas, para no tocar un "&" que forme parte de
+  // un título o de una editorial («Research & development», «Baker & Co.»).
   show bibliography: it => {
     if conjuncion-y {
-      show regex(",? & "): " y "
+      show ", & ": " y "
+      show regex(" & \p{Lu}\."): m => " y " + m.text.slice(3)
       it
     } else { it }
   }
@@ -445,7 +493,7 @@
     } else { it }
   }
 
-  _etiquetas-actuales.update(etiquetas)
+  _config.update((etiquetas: etiquetas, numerar-titulos: numerar-titulos))
 
   // --- Portada ---
   if portada == auto {
@@ -466,7 +514,13 @@
       etiquetas: etiquetas,
     )
   } else {
-    portada
+    // Una portada propia no debe contar como capítulo aunque use títulos.
+    {
+      set heading(numbering: none, outlined: false)
+      show heading: it => block(it.body)
+      portada
+    }
+    counter(heading).update(0)
   }
 
   // --- Páginas previas, numeradas en romanos ---
@@ -510,7 +564,7 @@
   outline(title: etiquetas.indice)
 
   let indice-opcional(mostrar, tipo-figura, titulo-indice) = context {
-    let hay = query(figure.where(kind: tipo-figura)).len() > 0
+    let hay = query(figure.where(kind: tipo-figura, outlined: true)).len() > 0
     if mostrar == true or (mostrar == auto and hay) {
       outline(title: titulo-indice, target: figure.where(kind: tipo-figura))
     }
@@ -533,8 +587,11 @@
   counter(heading).update(0)
   _en-anexos.update(true)
   context {
-    let etiquetas = _etiquetas-actuales.get()
-    set heading(numbering: "A.1", supplement: etiquetas.anexo)
+    let config = _config.get()
+    set heading(numbering: if config.numerar-titulos { "A.1" } else { none }, supplement: config.etiquetas.anexo)
+    // Sin títulos numerados, el anexo sigue llevando su letra (Anexo A),
+    // pero sus apartados no llevan número.
+    show heading.where(level: 1): set heading(numbering: "A")
     body
   }
 }
