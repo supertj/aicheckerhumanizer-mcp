@@ -54,6 +54,7 @@ function load(options) {
   const store = {};
   if (options && options.apiKey) store.apiKey = options.apiKey;
   const requests = [];
+  const keyReads = [];
   const menu = {};
   const opened = [];
   const clipboard = [];
@@ -71,7 +72,7 @@ function load(options) {
   const FakeDate = { now: () => clock, parse: Date.parse };
   const context = {
     GM_info: (options && options.info) || { sandboxMode: 'dom' },
-    GM_getValue: (key, fallback) => (key in store ? store[key] : fallback),
+    GM_getValue: (key, fallback) => { keyReads.push(key); return key in store ? store[key] : fallback; },
     GM_setValue: (key, value) => { store[key] = value; },
     GM_deleteValue: (key) => { delete store[key]; },
     GM_registerMenuCommand: (name, callback) => { menu[name] = callback; },
@@ -97,7 +98,7 @@ function load(options) {
   vm.runInNewContext(SOURCE, context);
   const text = () => allText(root);
   return {
-    store, requests, menu, opened, clipboard, text, document,
+    store, requests, keyReads, menu, opened, clipboard, text, document,
     select(value) { selection = value; },
     answerPrompt(value) { promptAnswer = value; },
     advance(ms) { clock += ms; },
@@ -270,7 +271,12 @@ test('Try again waits for Retry-After', async () => {
   assert.equal(retry.disabled, true);
   retry.dispatch('click');
   assert.equal(page.requests.length, 1);
-  assert.match(page.text(), /asked to wait/);
+  // Reopening the same text during the wait shows the answer again with the button still locked.
+  page.document.dispatch('keydown', { key: 'Escape' });
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 1);
+  assert.match(page.text(), /hourly request limit/);
+  assert.equal(page.button('Try again').disabled, true);
   page.advance(31 * 1000);
   page.menu[CHECK]();
   assert.equal(page.requests.length, 2);
@@ -282,14 +288,42 @@ test('when the manager runs the script in the page context, the API key is never
   page.answerPrompt(KEY_B);
   page.menu['Set API key']();
   assert.equal(page.store.apiKey, KEY_A);
-  assert.match(page.text(), /page could read your API key/);
+  assert.match(page.text(), /page could read an API key/);
   page.menu[CHECK]();
   assert.equal(page.requests.length, 0);
   assert.deepEqual(page.opened, ['https://aicheckerhumanizer.com/ai-detector']);
+  page.menu['Remove API key']();
+  assert.deepEqual(page.keyReads, [], 'the saved key must not be read in the page context');
 });
 
 test('Violentmonkey content mode counts as isolated', async () => {
   const page = load({ apiKey: KEY_A, info: { injectInto: 'content' } });
   page.menu[CHECK]();
   assert.equal(page.requests.length, 1);
+});
+
+test('an answer that arrives after the panel was closed is shown on the next check of the same text', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  page.document.dispatch('keydown', { key: 'Escape' });
+  await page.reply(0, ok(detectResult()));
+  assert.equal(page.text(), '');
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 1);
+  assert.match(page.text(), /Likely AI-written/);
+  // Once seen, checking the same text again is a new check.
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 2);
+});
+
+test('saving a new key forgets unsettled checks made with the old one', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.fail(0);
+  page.answerPrompt(KEY_B);
+  page.menu['Set API key']();
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests[1].headers.Authorization, 'Bearer ' + KEY_B);
+  assert.notEqual(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
 });

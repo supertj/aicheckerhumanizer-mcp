@@ -217,6 +217,12 @@ test.describe('interpretResponse: errors', () => {
     }
   });
 
+  test('a 429 without a JSON body waits for Retry-After and keeps the key', () => {
+    const outcome = interpret({ status: 429, responseText: 'Too Many Requests', responseHeaders: 'retry-after: 20\r\n' });
+    assert.equal(outcome.retry, 'same');
+    assert.equal(outcome.retryAfter, 20);
+  });
+
   test('a gateway error page without JSON retries with the same key', () => {
     const outcome = interpret({ status: 504, responseText: '<html>Gateway Timeout</html>', responseHeaders: 'content-type: text/html\r\n' });
     assert.equal(outcome.retry, 'same');

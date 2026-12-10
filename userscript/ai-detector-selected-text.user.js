@@ -261,6 +261,10 @@
       case 'bad_request':
         return { type: 'error', message: serverMessage(body, 'The request was invalid.'), retry: null };
       default:
+        if (status === 429) {
+          // A throttle page without our JSON body (from a proxy or the CDN): wait, then resend the same request.
+          return { type: 'error', message: 'Too many requests right now. Try again in ' + formatWait(wait) + '.', retry: 'same', retryAfter: wait };
+        }
         if (status >= 500 || status === 0) {
           return { type: 'error', message: 'AI Checker Humanizer had a problem (HTTP ' + status + '). Try again in ' + formatWait(wait) + '. You won\'t be charged twice.', retry: 'same', retryAfter: wait };
         }
@@ -382,7 +386,6 @@
     .actions button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
     .actions button:hover { filter: brightness(0.95); }
     .actions button:disabled { opacity: 0.5; cursor: default; filter: none; }
-    .panel:focus { outline: none; }
     .actions button:focus-visible, .close:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     .spinner { display: inline-block; width: 12px; height: 12px; margin-right: 8px; border: 2px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; }
     @keyframes spin { to { transform: rotate(360deg); } }
@@ -391,7 +394,6 @@
   let host = null;
   let container = null;
   let body = null;
-  let focusBeforePanel = null;
   // Every new panel content bumps this, so a late answer can't replace whatever the panel shows now.
   let panelToken = 0;
   // Checks whose outcome isn't settled, by API key and exact text: still waiting for an answer, or
@@ -399,8 +401,9 @@
   // reuses the request ID (or waits for the request in flight) instead of starting a second, separately
   // charged check.
   const unsettled = new Map();
+  const MAX_UNSETTLED = 20;
   const isolated = isolatedFromPage(typeof GM_info === 'object' ? GM_info : null);
-  const NOT_ISOLATED = 'Your userscript manager runs this script inside the page on this site, where the page could read your API key. Results in the panel are turned off here, so checks open the free web detector instead.';
+  const NOT_ISOLATED = 'Your userscript manager runs this script inside the page on this site, where the page could read an API key. The script doesn\'t use your key here, so checks open the free web detector instead.';
 
   function onKeydown(event) {
     if (event.key === 'Escape') closePanel();
@@ -413,8 +416,6 @@
     container = null;
     body = null;
     document.removeEventListener('keydown', onKeydown, true);
-    if (focusBeforePanel && typeof focusBeforePanel.focus === 'function') focusBeforePanel.focus();
-    focusBeforePanel = null;
   }
 
   function element(tag, className, text) {
@@ -453,7 +454,6 @@
   /** Shows the panel with new content and returns its token. Server text only ever goes through textContent. */
   function showPanel(fill) {
     if (!host) {
-      focusBeforePanel = document.activeElement;
       host = document.createElement('div');
       // A closed shadow root keeps page styles out and page scripts away from the panel's nodes.
       const shadow = host.attachShadow({ mode: 'closed' });
@@ -461,7 +461,6 @@
       container = element('div', 'panel');
       container.setAttribute('role', 'dialog');
       container.setAttribute('aria-label', 'AI detector');
-      container.setAttribute('tabindex', '-1');
       const head = element('div', 'head');
       head.appendChild(element('div', 'title', 'AI detector'));
       const close = element('button', 'close', '×');
@@ -480,7 +479,6 @@
     if (host.parentNode !== parent) parent.appendChild(host);
     while (body.firstChild) body.removeChild(body.firstChild);
     fill(body);
-    if (typeof container.focus === 'function') container.focus();
     panelToken += 1;
     return panelToken;
   }
@@ -564,6 +562,24 @@
     return { id: jobId(apiKey, text), text: text, apiKey: apiKey, idempotencyKey: newIdempotencyKey(crypto), createdAt: Date.now(), retryAt: 0, request: null };
   }
 
+  /** Drops jobs that can't be retried any more, and the oldest ones past the cap. Jobs in flight stay. */
+  function pruneUnsettled() {
+    const now = Date.now();
+    unsettled.forEach((job, id) => {
+      if (!job.request && now - job.createdAt > RETRY_WINDOW_MS) unsettled.delete(id);
+    });
+    for (const [id, job] of unsettled) {
+      if (unsettled.size <= MAX_UNSETTLED) break;
+      if (!job.request) unsettled.delete(id);
+    }
+  }
+
+  /** Shows an answer on screen. A final answer is done with once the user has seen it. */
+  function showOutcome(job, outcome) {
+    renderOutcome(outcome, job);
+    if (job.finalOutcome && unsettled.get(job.id) === job) unsettled.delete(job.id);
+  }
+
   /** Shows the loading panel and puts the answer in it, unless the panel moved on to something else first. */
   function waitFor(job) {
     const request = job.request;
@@ -574,7 +590,7 @@
       panel.appendChild(line);
     });
     request.then((outcome) => {
-      if (token === panelToken) renderOutcome(outcome, job);
+      if (token === panelToken) showOutcome(job, outcome);
     });
   }
 
@@ -583,16 +599,21 @@
       .catch(() => ({ type: 'error', message: 'Something went wrong while checking. Retry to fetch the result. You won\'t be charged twice.', retry: 'same' }))
       .then((outcome) => {
         job.request = null;
+        job.lastOutcome = outcome;
         if (outcome.retry === 'same') {
           // The check may have gone through: keep its request ID for the next try on the same text.
           job.retryAt = Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0);
-        } else if (unsettled.get(job.id) === job) {
-          unsettled.delete(job.id);
+        } else {
+          // Final answer. Keep it until it has been on screen, so closing the panel early and checking
+          // the same text again shows this answer instead of paying for a second check.
+          job.finalOutcome = true;
         }
         return outcome;
       });
     job.request = request;
+    job.finalOutcome = false;
     unsettled.set(job.id, job);
+    pruneUnsettled();
     waitFor(job);
   }
 
@@ -607,8 +628,9 @@
       showMessage('This check is too old to retry without a new charge. Select the text and choose "Check selected text for AI" to run a new check.');
       return;
     }
-    if (Date.now() < job.retryAt) {
-      showMessage('The detector asked to wait before trying this text again. Try again in ' + formatWait(Math.ceil((job.retryAt - Date.now()) / 1000)) + '.');
+    if (Date.now() < job.retryAt && job.lastOutcome) {
+      // Still inside Retry-After: show the last answer again; its Try again button unlocks when the wait ends.
+      renderOutcome(job.lastOutcome, job);
       return;
     }
     startCheck(job);
@@ -638,13 +660,23 @@
       showMessage('Select some text on the page first, then choose "Check selected text for AI" again.');
       return;
     }
-    const apiKey = GM_getValue(API_KEY_STORAGE, '');
-    if (!apiKey || !isolated) {
-      openWebDetector(text, apiKey ? NOT_ISOLATED : undefined);
+    if (!isolated) {
+      // Don't even read the saved key here: this context is shared with the page.
+      openWebDetector(text, NOT_ISOLATED);
       return;
     }
+    const apiKey = GM_getValue(API_KEY_STORAGE, '');
+    if (!apiKey) {
+      openWebDetector(text);
+      return;
+    }
+    pruneUnsettled();
     const earlier = unsettled.get(jobId(apiKey, text));
-    if (earlier && (earlier.request || Date.now() - earlier.createdAt <= RETRY_WINDOW_MS)) {
+    if (earlier && earlier.finalOutcome) {
+      showOutcome(earlier, earlier.lastOutcome);
+      return;
+    }
+    if (earlier) {
       resend(earlier);
       return;
     }
@@ -665,10 +697,18 @@
       return;
     }
     GM_setValue(API_KEY_STORAGE, key);
+    // Unsettled checks belong to the old key and can't be resent with this one; forget them and their text.
+    unsettled.clear();
     showMessage('API key saved. Select text and choose "Check selected text for AI" to see results here.');
   }
 
   function removeApiKey() {
+    unsettled.clear();
+    if (!isolated) {
+      GM_deleteValue(API_KEY_STORAGE);
+      showMessage('Any saved API key was removed. Checks open the free web detector.');
+      return;
+    }
     if (!GM_getValue(API_KEY_STORAGE, '')) {
       showMessage('No API key is saved. Checks open the free web detector.');
       return;
