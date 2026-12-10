@@ -1,0 +1,66 @@
+# AI Checker Humanizer
+
+Check text for AI writing and rewrite it in a Dify workflow, chatflow or agent. The plugin calls the AI Checker Humanizer REST API with your API key.
+
+- Source: https://github.com/supertj/aicheckerhumanizer-mcp/tree/main/dify
+- Contact: support@aicheckerhumanizer.com
+
+## Tools
+
+| Tool | Input | Output |
+| --- | --- | --- |
+| Detect AI Text (`detect_ai_text`) | `text`, up to 10,000 words. Optional `idempotency_key`. | A 0–100 score for the whole text (higher means more likely AI) and a verdict: `likely_ai`, `mixed` or `likely_human`. English and Portuguese results also give each sentence a score and a color: `ai`, `suspicious`, `human`, `unscored` or `unsupported`. Spanish and French get a whole-text verdict only. |
+| Humanize Text (`humanize_text`) | `text`, up to 3,000 words. Optional `mode` (`standard`, `academic`, `casual`, `concise`; default `standard`), `strength` (`light`, `medium`, `heavy`; default `medium`) and `idempotency_key`. | The rewritten text, or a task ID if the rewrite is still running after about 90 seconds. |
+| Get Humanize Result (`get_humanize_result`) | `task_id` from Humanize Text. | The task status and the rewritten text once it's ready. Results can be fetched for about 70 minutes after submission. |
+
+## Setup
+
+1. Create an API key. Sign in to AI Checker Humanizer and add a key in the API section of your account page. The authorization dialog in Dify links to that page. Your first key comes with 5,000 trial credits for 30 days; the trial needs a verified, non-disposable email address and is given once per account and email address. Prices and limits for each endpoint are on the [AI humanizer API](https://aicheckerhumanizer.com/ai-humanizer-api) and [AI detector API](https://aicheckerhumanizer.com/ai-detector-api) pages.
+2. In Dify, install the plugin, open its authorization settings and paste the key into **API Key**. Dify checks the key when you save it. The check is a balance lookup and uses no credits.
+3. Add the tools to a workflow node or an agent.
+
+## Usage
+
+Each tool returns the API's JSON response in `json` and a short result in `text`. It also sets these variables for later workflow nodes:
+
+- Detect AI Text: `score`, or null when there's no verdict. `text` is a one-line summary such as `AI score 87/100. Verdict: likely_ai.`
+- Humanize Text and Get Humanize Result: `output` (the full rewritten text, empty until it's ready), `status` and `task_id`. `text` is the rewritten text when there is one.
+
+A typical workflow runs Detect AI Text, branches on `score` with an IF/ELSE node, and sends high-scoring text to Humanize Text. An agent can use all three tools; when Humanize Text hands back a task ID, the agent can pass it to Get Humanize Result.
+
+### Detection
+
+A verdict needs at least 150 English words, or 200 Spanish, Portuguese or French words. Without a verdict, `reason` in the JSON says why: `too_short`, `too_many_unscored` or `no_language_long_enough`. When the text mixes languages that each have enough words, the verdict has one label per language.
+
+### Rewriting
+
+| Status | Meaning |
+| --- | --- |
+| `queued`, `running` | Still working. Pass `task_id` to Get Humanize Result. |
+| `completed` | At least one chunk was rewritten. `output` has the full text. |
+| `partial` | Some chunks were rewritten and some failed. `output` has the full text. |
+| `unchanged` | The text was left unchanged. |
+| `failed` | No rewrite was returned and no credits were used. `reason` is `not_humanized`, `queue_timeout`, `unavailable` or `cancelled`. |
+| `cancelled` | The task was cancelled before it started because the purchase behind its credits was reversed. No credits were used. |
+
+If every paragraph to rewrite is in English and the input has at least 150 English words that make up at least 80% of all words, the API returns a rewrite only if its detector rates the full text likely human. Otherwise the task ends as `failed` with reason `not_humanized`. In that case `mode` controls the rewrite and `strength` has no effect.
+
+`skippedWords` in the JSON counts words left unchanged because the selected mode doesn't support their language.
+
+## Credits
+
+Detection costs one credit per scored word, and only when there's a verdict. Each rewritten chunk costs five credits per word in the original chunk, with a minimum of ten billable words per chunk. Failed rewrites, result lookups and the key check are free. Credits come from your account's API balance.
+
+## Errors and retries
+
+A failed call stops the tool with a message that includes the API's error code and HTTP status, for example when credits run out (HTTP 402) or the hourly limit is reached (HTTP 429, with `retryAfter` in seconds).
+
+If a Detect AI Text or Humanize Text call fails after the request may have reached the API, such as a network error or a server error, the message includes an `idempotency_key`. Retry within 24 hours with the same text, the same options and that key, and the same work won't use credits twice: a repeated check returns the saved result, and a repeated rewrite returns the original task. To start over after a failed or cancelled rewrite, leave `idempotency_key` empty.
+
+## Connection requirements
+
+The plugin makes outbound HTTPS requests to `aicheckerhumanizer.com` only. On a self-hosted Dify, the plugin daemon needs internet access to that host. The requests use the standard `HTTPS_PROXY` and `NO_PROXY` environment variables when they're set.
+
+## Privacy
+
+See [PRIVACY.md](PRIVACY.md).

@@ -1,0 +1,36 @@
+version: 0.1.0
+type: plugin
+author: aicheckerhumanizer
+name: aicheckerhumanizer
+label:
+  en_US: AI Checker Humanizer
+description:
+  en_US: Check text for AI writing with a 0-100 score and per-sentence colors, and rewrite text so it reads more naturally. Uses the AI Checker Humanizer API.
+icon: icon.svg
+resource:
+  memory: 268435456
+  permission: {}
+plugins:
+  tools:
+    - provider/aicheckerhumanizer.yaml
+meta:
+  version: 0.0.1
+  arch:
+    - amd64
+    - arm64
+  runner:
+    language: python
+    version: "3.12"
+    entrypoint: main
+  minimum_dify_version: 1.6.0
+created_at: 2026-12-10T00:00:00Z
+privacy: PRIVACY.md
+repo: https://github.com/supertj/aicheckerhumanizer-mcp
+contact: support@aicheckerhumanizer.com
+network:
+  domains:
+    - aicheckerhumanizer.com
+verified: false
+tags:
+  - productivity
+  - education
