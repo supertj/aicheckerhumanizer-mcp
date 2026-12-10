@@ -31,8 +31,6 @@ for option in "numerar-titulos: false," "doble-cara: true,"; do
   echo "ok: starter with $option"
 done
 
-cp "$work/proyecto/referencias.bib" "$work/"
-
 # 3. A long table keeps every row and breaks across pages.
 cat > "$work/tabla.typ" <<TYP
 #import "@preview/pliego-tfg:$version": tfg
@@ -61,11 +59,12 @@ echo "ok: long table keeps $rows rows over $pages pages"
 cat > "$work/portada.typ" <<TYP
 #import "@preview/pliego-tfg:$version": tfg, anexos
 #show: tfg.with(
-  portada: [= Portada oficial],
+  portada: [= Portada oficial #figure(rect(), caption: [Escudo])],
+  autor: ([*Ana* Pérez], "Juan López"),
   numerar-titulos: false,
 )
 = Primero <primero>
-Véase @primero y @anexo.
+Véase @primero y @anexo, en la página #ref(<primero>, form: "page").
 #figure(rect(), caption: [Una figura]) <f1>
 = Segundo
 #figure(rect(), caption: [Otra figura]) <f2>
@@ -75,8 +74,59 @@ TYP
 typst compile "${pkg[@]}" "$work/portada.typ" "$work/portada.pdf"
 outlined="$(evaluate "$work/portada.typ" 'query(heading.where(outlined: true)).map(h => h.body.text).join("|")')"
 [[ "$outlined" == '"Primero|Segundo|Material"' ]] || fail "custom cover: outlined headings are $outlined"
-figures="$(evaluate "$work/portada.typ" 'query(figure).map(f => f.counter.at(f.location()).first())')"
+figures="$(evaluate "$work/portada.typ" 'query(figure.where(outlined: true)).map(f => f.counter.at(f.location()).first())')"
 [[ "$figures" == "[1,2]" ]] || fail "unnumbered titles: figure numbers are $figures, expected (1, 2)"
-echo "ok: custom cover and unnumbered references"
+cover_figures="$(evaluate "$work/portada.typ" 'query(figure.where(outlined: false)).len()')"
+[[ "$cover_figures" == "1" ]] || fail "custom cover: its figure should be left out of the figure index"
+echo "ok: custom cover, formatted author names and unnumbered references"
+
+# 5. Double-sided: chapters start on odd physical pages, and the blank verso
+#    left before a chapter has no header and no page number.
+cat > "$work/doble.typ" <<TYP
+#import "@preview/pliego-tfg:$version": tfg
+#show: tfg.with(titulo: [Doble cara], doble-cara: true, resumen: [Breve.])
+= Uno
+Una sola página.
+= Dos
+Otra.
+TYP
+typst compile "${pkg[@]}" "$work/doble.typ" "$work/doble-{p}.png" --ppi 20
+chapter_pages="$(evaluate "$work/doble.typ" 'query(heading.where(level: 1)).map(h => h.location().page())')"
+python3 -c 'import json,sys; pages=json.loads(sys.argv[1]); bad=[p for p in pages if p % 2 == 0]; sys.exit(1 if bad else 0)' "$chapter_pages" \
+  || fail "double-sided: some level-1 headings start on even pages: $chapter_pages"
+second_chapter="$(evaluate "$work/doble.typ" 'query(heading.where(level: 1)).last().location().page()')"
+blank="$work/doble-$((second_chapter - 1)).png"
+[[ -f "$blank" ]] || fail "double-sided: expected a blank page before page $second_chapter"
+whiteness="$(magick "$blank" -colorspace gray -format '%[fx:minima]' info:)"
+[[ "$whiteness" == "1" ]] || fail "double-sided: the blank page $((second_chapter - 1)) is not empty (min gray $whiteness)"
+echo "ok: double-sided chapters on odd pages, blank verso empty"
+
+# 6. Spanish APA: "y" between names, but an "&" inside a title or a publisher
+#    name is left alone.
+cat > "$work/amp.bib" <<'BIB'
+@book{dos, author = {Pérez, Ana and López, Juan}, title = {Design, & development}, publisher = {Baker & Co.}, year = {2020}}
+BIB
+cat > "$work/amp.typ" <<TYP
+#import "@preview/pliego-tfg:$version": tfg
+#show: tfg.with(titulo: [Citas])
+= Uno
+@dos
+#bibliography("amp.bib")
+TYP
+typst compile "${pkg[@]}" "$work/amp.typ" "$work/amp.pdf"
+# The PDF cannot be read back as text here, so the style itself is checked
+# through Typst's HTML export, which keeps the words.
+cp "$package_dir/apa-es.csl" "$work/"
+cat > "$work/amp-html.typ" <<'TYP'
+#set text(lang: "es")
+@dos
+#bibliography("amp.bib", style: "apa-es.csl")
+TYP
+typst compile --features html --format html "$work/amp-html.typ" "$work/amp.html" 2>/dev/null
+grep -q 'Pérez y López, 2020' "$work/amp.html" || fail "spanish apa: in-text citation does not use 'y'"
+grep -q 'Pérez, A. y López, J.' "$work/amp.html" || fail "spanish apa: reference list does not use 'y'"
+grep -q 'Design, &amp; development' "$work/amp.html" || fail "spanish apa: the '&' in the title was changed"
+grep -q 'Baker &amp; Co.' "$work/amp.html" || fail "spanish apa: the '&' in the publisher was changed"
+echo "ok: spanish apa uses y between names and keeps & in titles"
 
 echo "all checks passed"

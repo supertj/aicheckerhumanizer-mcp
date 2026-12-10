@@ -43,8 +43,9 @@ capítulos de ejemplo y empezar a escribir encima.
   capítulo** (Figura 2.1, Tabla 3.2, ecuación 3.1). Las tablas llevan el
   título encima y tres rayas horizontales, sin líneas verticales.
 - **Referencias en APA 7** por defecto, con «y» en lugar de «&» entre autores,
-  como se hace en español. Se puede usar cualquier otro estilo que admita
-  Typst, por ejemplo IEEE.
+  como se hace en español; el «&» que forme parte de un título o de una
+  editorial se respeta. Se puede usar cualquier otro estilo que admita Typst,
+  por ejemplo IEEE.
 - **Anexos** numerados con letras (Anexo A, Anexo B...), también en las
   referencias cruzadas y en la cabecera.
 - **Impresión a doble cara**: cada capítulo empieza en página impar, los
@@ -128,8 +129,7 @@ Todos son opcionales.
 | `interlineado` | `1.5` | Interlineado aproximado al de un procesador de texto: `1`, `1.5` o `2`. |
 | `margenes` | `auto` | 2,5 cm arriba, abajo y a la derecha, y 3 cm a la izquierda (o en el lado interior a doble cara). Acepta lo mismo que `margin` en `page`. |
 | `idioma`, `region` | `"es"`, `"es"` | Idioma del texto. Con `region: "mx"`, `"ar"`, `"co"`... se adapta a otras variantes. |
-| `estilo-referencias` | `"apa"` | Estilo de la bibliografía: `"ieee"`, `"chicago-author-date"`... Para un archivo CSL de tu proyecto, `path("mi-estilo.csl")`. |
-| `conjuncion-y` | `true` | Cambia «&» por «y» entre autores, editores y traductores, en las citas y en la lista de referencias. El «&» de un título o una editorial se mantiene. |
+| `estilo-referencias` | `auto` | APA 7 con «y» entre autores, editores y traductores. Acepta cualquier estilo de Typst: `"apa"` (con «&»), `"ieee"`, `"chicago-author-date"`... Para un archivo CSL de tu proyecto, `path("mi-estilo.csl")`. |
 | `etiquetas` | `(:)` | Cambia los textos fijos, uno a uno (ver abajo). |
 
 ### Textos fijos
@@ -170,16 +170,19 @@ una persona y «Tutores» con varias.
 
 ## Antes de entregar
 
-- Compila el PDF desde la última versión y comprueba que el índice coincide
-  con las páginas.
+- Compila el PDF desde la última versión y repásalo página a página por si
+  alguna tabla o figura ha quedado mal cortada o hay una página en blanco
+  donde no toca.
 - Si el repositorio de tu universidad pide PDF/A, genera el archivo con
   `typst compile --pdf-standard a-2b main.typ`.
-- Repasa que cada cita del texto esté en la lista de referencias y que no
-  sobre ninguna referencia sin citar.
+- Comprueba que no quede ninguna cita escrita a mano, sin `@clave`, y que
+  los datos de `referencias.bib` (años, tildes, páginas, DOI) estén
+  completos. Typst ya avisa si citas una clave que no existe y solo incluye
+  en la lista las obras citadas.
 - Haz una última lectura en voz alta de la introducción y las conclusiones,
   que es donde el tribunal se fija más. Si usaste IA generativa en algún
-  borrador, decláralo como pida tu centro. Si te queda la duda de cómo se
-  lee algún apartado, puedes pegarlo en un
+  borrador, decláralo como pida tu centro. Si dudas de si algún apartado
+  suena demasiado mecánico, puedes pasarlo por un
   [detector de IA](https://aicheckerhumanizer.com/es/detector-de-ia), uno
   cada vez, y rehacer los que salgan con una puntuación alta.
 - El anexo de la memoria de ejemplo tiene una lista de comprobación más
@@ -187,5 +190,9 @@ una persona y «Tutores» con varias.
 
 ## Licencia
 
-MIT-0 (texto completo en el archivo `LICENSE`). Puedes usar, modificar y entregar la memoria
-generada sin citar la plantilla ni conservar ningún aviso.
+La plantilla es MIT-0: puedes usar, modificar y entregar la memoria generada
+sin citar la plantilla ni conservar ningún aviso. La excepción es
+`apa-es.csl`, el estilo de citas, que es una adaptación del estilo APA del
+proyecto Citation Style Language y mantiene su licencia CC BY-SA 3.0. Ese
+archivo se queda dentro del paquete y no se copia a tu proyecto. Los detalles
+están en el archivo `LICENSE`.

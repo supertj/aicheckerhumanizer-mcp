@@ -81,12 +81,11 @@ reconocido. Lo que cambia de un centro a otro son los detalles: los márgenes,
 el tipo de letra, si la portada lleva el logotipo o si hay que firmar una
 declaración de autoría.
 
-Esos detalles se suelen dejar para el final, cuando el contenido ya está
-escrito, y es entonces cuando aparecen los problemas: figuras que cambian de
-número al insertar una nueva, un índice que no coincide con las páginas o
-una bibliografía con tres formatos distintos. Este documento parte de la
-idea contraria: dejar resuelta la forma al principio para dedicar las
-últimas semanas al contenido y a revisar el texto.
+Si esos detalles se dejan para el final, cuando el texto ya está escrito,
+acaban saliendo figuras que cambian de número al insertar una nueva, un
+índice desfasado o una bibliografía con tres formatos distintos. Aquí se
+propone resolver la forma desde el principio para dejar las últimas semanas
+al contenido y a la revisión.
 
 == Objetivos
 
@@ -112,9 +111,8 @@ comprobaciones previas a la entrega, que se resumen en forma de lista en el
 == Fases y calendario
 
 Umberto #cite(<eco1982>, form: "prose") dedica un capítulo entero a la
-elección del tema, y no por casualidad: un tema demasiado amplio es la causa
-más frecuente de que el calendario se rompa a mitad de cuatrimestre. Conviene
-cerrar la propuesta con la persona que tutoriza el trabajo antes de empezar
+elección del tema, y con razón, porque un tema demasiado amplio suele romper
+el calendario a mitad de cuatrimestre. Conviene cerrar la propuesta con la persona que tutoriza el trabajo antes de empezar
 a leer en serio, y dejar por escrito qué queda fuera.
 
 La @fig-fases muestra un reparto posible en un cuatrimestre de quince
@@ -274,11 +272,12 @@ por hecho. El @anexo-lista recoge la que se ha usado para este trabajo.
 
 *Referencias*
 
-- Cada cita del texto aparece en la lista de referencias, y al revés.
+- No queda ninguna cita escrita a mano fuera de `referencias.bib`, y los
+  datos de cada entrada son correctos.
 - Las direcciones web y los DOI abren la página correcta.
 
 *Archivo final*
 
-- El PDF se ha generado desde la última versión y el índice coincide con
-  las páginas.
+- El PDF se ha generado desde la última versión y no tiene tablas mal
+  cortadas ni páginas en blanco inesperadas.
 - El nombre del archivo sigue el formato que pide la secretaría.

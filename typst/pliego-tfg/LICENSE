@@ -14,3 +14,18 @@ PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIG
 HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE
 SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+---
+
+Exception: apa-es.csl
+
+The file apa-es.csl is not covered by the license above. It is a modified copy
+of apa.csl ("APA Style 7th edition", by Brenton M. Wiernik, Andrew Dunning and
+contributors) from the Citation Style Language styles repository
+(https://github.com/citation-style-language/styles), and it is licensed, like
+the original, under the Creative Commons Attribution-ShareAlike 3.0 License
+(https://creativecommons.org/licenses/by-sa/3.0/). The only change, described
+in a comment at the top of the file, is that names are joined with the
+locale's word for "and" ("y" in Spanish) and without a comma before it,
+instead of with "&". apa-es.csl stays inside the package; it is not copied
+into projects created from the template.

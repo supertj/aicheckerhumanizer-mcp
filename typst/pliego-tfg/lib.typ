@@ -209,10 +209,9 @@
   margenes: auto,
   idioma: "es",
   region: "es",
-  estilo-referencias: "apa",
-  // APA en español usa "y" en lugar de "&" entre autores
-  // ("Pérez y López, 2020"). Se puede desactivar si un título lleva "&".
-  conjuncion-y: true,
+  // auto: APA 7 con "y" entre autores, como en las adaptaciones al
+  // español ("Pérez y López, 2020"). Ver apa-es.csl.
+  estilo-referencias: auto,
   etiquetas: (:),
   body,
 ) = {
@@ -222,7 +221,7 @@
   // el autor tiene que ser texto (o una lista de textos).
   set document(
     title: titulo,
-    author: if type(autor) == array { autor } else if type(autor) == str { autor } else { () },
+    author: if type(autor) == array { autor.filter(nombre => type(nombre) == str) } else if type(autor) == str { autor } else { () },
     keywords: if type(palabras-clave) == array { palabras-clave } else { () },
   )
 
@@ -324,7 +323,8 @@
     // Con títulos numerados, cada capítulo reinicia la numeración de
     // figuras, tablas, listados de código y ecuaciones (2.1, 2.2...).
     // Las figuras de tipo propio (kind: "...") se numeran de forma corrida.
-    if numerar-titulos {
+    // Los títulos sin número (Resumen, Referencias...) no reinician nada.
+    if numerar-titulos and it.numbering != none {
       counter(figure.where(kind: image)).update(0)
       counter(figure.where(kind: table)).update(0)
       counter(figure.where(kind: raw)).update(0)
@@ -382,10 +382,12 @@
   // («Capítulo «Metodología»») y enlaza con él.
   show ref: it => {
     let destino = it.element
-    if destino == none or destino.func() != heading or destino.numbering != none {
+    if destino == none or destino.func() != heading or destino.numbering != none or it.form != "normal" {
       return it
     }
-    let etiqueta = if destino.level > 1 {
+    let etiqueta = if it.supplement != auto {
+      it.supplement
+    } else if destino.level > 1 {
       etiquetas.seccion
     } else if _en-anexos.at(destino.location()) {
       etiquetas.anexo
@@ -472,27 +474,11 @@
   set outline(indent: auto)
 
   // Referencias
-  set bibliography(style: estilo-referencias, title: etiquetas.referencias)
+  set bibliography(
+    style: if estilo-referencias == auto { path("apa-es.csl") } else { estilo-referencias },
+    title: etiquetas.referencias,
+  )
   show bibliography: set par(first-line-indent: 0pt, justify: false)
-  // En español va "y" sin coma donde APA pone "&". En la lista, el "&"
-  // de los autores va tras una coma («Pérez, A., & López, J.») y el de
-  // editores y traductores va delante de una inicial («E. Ruiz & P. Gil»).
-  // Solo se cambian esas dos formas, para no tocar un "&" que forme parte de
-  // un título o de una editorial («Research & development», «Baker & Co.»).
-  show bibliography: it => {
-    if conjuncion-y {
-      show ", & ": " y "
-      show regex(" & \p{Lu}\."): m => " y " + m.text.slice(3)
-      it
-    } else { it }
-  }
-  show cite: it => {
-    if conjuncion-y {
-      show " & ": " y "
-      it
-    } else { it }
-  }
-
   _config.update((etiquetas: etiquetas, numerar-titulos: numerar-titulos))
 
   // --- Portada ---
@@ -517,10 +503,16 @@
     // Una portada propia no debe contar como capítulo aunque use títulos.
     {
       set heading(numbering: none, outlined: false)
+      set figure(outlined: false)
       show heading: it => block(it.body)
       portada
     }
+    // Lo que haya en la portada no cuenta para la numeración del trabajo.
     counter(heading).update(0)
+    counter(figure.where(kind: image)).update(0)
+    counter(figure.where(kind: table)).update(0)
+    counter(figure.where(kind: raw)).update(0)
+    counter(math.equation).update(0)
   }
 
   // --- Páginas previas, numeradas en romanos ---
