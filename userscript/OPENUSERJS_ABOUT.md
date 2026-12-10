@@ -33,6 +33,8 @@ A check costs 1 credit per word scored, up to 10,000 words per check. You're onl
 
 Your key is kept in your userscript manager's storage. It's only sent to aicheckerhumanizer.com, together with the text you chose to check. Requests go without your browser cookies, and the script doesn't track the pages you visit.
 
+The script asks your manager to run it apart from the page's own JavaScript, so the page can't read your key. If the manager reports that it ran the script inside the page on some site, the script won't ask for or use your key there and opens the web detector instead.
+
 ## Antifeature: membership
 
 Results inside the page need an AI Checker Humanizer account with API credits, so the script is marked with the membership antifeature. Without a key you can still use the free web detector.

@@ -185,8 +185,8 @@
       return {
         type: 'error',
         message: response.timedOut
-          ? 'No answer from AI Checker Humanizer in time. The check may still have gone through. Retrying within 24 hours won\'t charge you twice.'
-          : 'Couldn\'t reach AI Checker Humanizer. Check your connection and retry. Retrying within 24 hours won\'t charge you twice.',
+          ? 'No answer from AI Checker Humanizer in time. The check may still have gone through. Retrying won\'t charge you twice.'
+          : 'Couldn\'t reach AI Checker Humanizer. Check your connection and retry. Retrying won\'t charge you twice.',
         retry: 'same',
       };
     }
@@ -319,8 +319,18 @@
     }
   }
 
+  /**
+   * True when the userscript manager runs this script apart from the page's own JavaScript.
+   * Only then is it safe to ask for, hold and send the API key: in the page context, a page
+   * could hook prompt() or the request and read the key. Tampermonkey reports sandboxMode
+   * ('dom' for the isolated content-script world), Violentmonkey reports injectInto.
+   */
+  function isolatedFromPage(info) {
+    return Boolean(info) && (info.sandboxMode === 'dom' || info.injectInto === 'content');
+  }
+
   const core = {
-    API_KEY_PATTERN, readSelection, newIdempotencyKey, retryAfterSeconds, formatWait,
+    API_KEY_PATTERN, isolatedFromPage, readSelection, newIdempotencyKey, retryAfterSeconds, formatWait,
     interpretResponse, postDetect, checkText,
   };
 
@@ -371,19 +381,26 @@
     .actions button { all: unset; box-sizing: border-box; cursor: pointer; text-align: center; padding: 7px 12px; border-radius: 6px; font-weight: 500; border: 1px solid var(--border); color: var(--fg); }
     .actions button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
     .actions button:hover { filter: brightness(0.95); }
+    .actions button:disabled { opacity: 0.5; cursor: default; filter: none; }
+    .panel:focus { outline: none; }
     .actions button:focus-visible, .close:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
     .spinner { display: inline-block; width: 12px; height: 12px; margin-right: 8px; border: 2px solid var(--border); border-top-color: var(--primary); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: -2px; }
     @keyframes spin { to { transform: rotate(360deg); } }
   `;
 
   let host = null;
-  let shadow = null;
   let container = null;
+  let body = null;
+  let focusBeforePanel = null;
   // Every new panel content bumps this, so a late answer can't replace whatever the panel shows now.
   let panelToken = 0;
-  // The check still waiting for an answer. Running the command again on the same text waits for it
-  // instead of sending a second request that would be charged again.
-  let pending = null;
+  // Checks whose outcome isn't settled, by API key and exact text: still waiting for an answer, or
+  // failed in a way where the check may have gone through. Running the command on the same text again
+  // reuses the request ID (or waits for the request in flight) instead of starting a second, separately
+  // charged check.
+  const unsettled = new Map();
+  const isolated = isolatedFromPage(typeof GM_info === 'object' ? GM_info : null);
+  const NOT_ISOLATED = 'Your userscript manager runs this script inside the page on this site, where the page could read your API key. Results in the panel are turned off here, so checks open the free web detector instead.';
 
   function onKeydown(event) {
     if (event.key === 'Escape') closePanel();
@@ -393,9 +410,11 @@
     panelToken += 1;
     if (host) host.remove();
     host = null;
-    shadow = null;
     container = null;
+    body = null;
     document.removeEventListener('keydown', onKeydown, true);
+    if (focusBeforePanel && typeof focusBeforePanel.focus === 'function') focusBeforePanel.focus();
+    focusBeforePanel = null;
   }
 
   function element(tag, className, text) {
@@ -420,29 +439,48 @@
     root.appendChild(element('style', '', STYLE));
   }
 
+  /** An open modal dialog makes the rest of the page inert, so the panel has to live inside it. */
+  function panelParent() {
+    try {
+      const modal = document.querySelector('dialog:modal');
+      if (modal) return modal;
+    } catch (error) {
+      // Browsers without :modal have no inert modal dialogs to work around.
+    }
+    return document.documentElement;
+  }
+
   /** Shows the panel with new content and returns its token. Server text only ever goes through textContent. */
   function showPanel(fill) {
     if (!host) {
+      focusBeforePanel = document.activeElement;
       host = document.createElement('div');
       // A closed shadow root keeps page styles out and page scripts away from the panel's nodes.
-      shadow = host.attachShadow({ mode: 'closed' });
+      const shadow = host.attachShadow({ mode: 'closed' });
       applyStyles(shadow);
       container = element('div', 'panel');
       container.setAttribute('role', 'dialog');
       container.setAttribute('aria-label', 'AI detector');
+      container.setAttribute('tabindex', '-1');
+      const head = element('div', 'head');
+      head.appendChild(element('div', 'title', 'AI detector'));
+      const close = element('button', 'close', '×');
+      close.setAttribute('aria-label', 'Close');
+      close.addEventListener('click', closePanel);
+      head.appendChild(close);
+      container.appendChild(head);
+      // Screen readers announce the result when it replaces the loading line.
+      body = element('div');
+      body.setAttribute('aria-live', 'polite');
+      container.appendChild(body);
       shadow.appendChild(container);
-      document.documentElement.appendChild(host);
       document.addEventListener('keydown', onKeydown, true);
     }
-    while (container.firstChild) container.removeChild(container.firstChild);
-    const head = element('div', 'head');
-    head.appendChild(element('div', 'title', 'AI detector'));
-    const close = element('button', 'close', '×');
-    close.setAttribute('aria-label', 'Close');
-    close.addEventListener('click', closePanel);
-    head.appendChild(close);
-    container.appendChild(head);
-    fill(container);
+    const parent = panelParent();
+    if (host.parentNode !== parent) parent.appendChild(host);
+    while (body.firstChild) body.removeChild(body.firstChild);
+    fill(body);
+    if (typeof container.focus === 'function') container.focus();
     panelToken += 1;
     return panelToken;
   }
@@ -453,6 +491,10 @@
     buttons.forEach((button) => {
       const node = element('button', button.primary ? 'primary' : '', button.label);
       node.addEventListener('click', button.onClick);
+      if (button.disabledFor > 0) {
+        node.disabled = true;
+        setTimeout(() => { node.disabled = false; }, button.disabledFor);
+      }
       row.appendChild(node);
     });
     panel.appendChild(row);
@@ -465,12 +507,12 @@
     });
   }
 
-  function openWebDetector(text) {
+  function openWebDetector(text, detail) {
     GM_setClipboard(text, 'text');
     GM_openInTab(DETECTOR_URL, { active: true, insert: true });
     showMessage(
       'Copied the selected text. Paste it into the AI detector in the new tab.',
-      'To see results here instead, choose "Set API key" in the userscript menu.'
+      detail || 'To see results here instead, choose "Set API key" in the userscript menu.'
     );
   }
 
@@ -505,43 +547,75 @@
       }
       panel.appendChild(element('p', '', outcome.message));
       const buttons = [];
-      if (outcome.retry) buttons.push({ label: 'Try again', primary: true, onClick: () => retry(job, outcome.retry) });
+      if (outcome.retry) {
+        buttons.push({ label: 'Try again', primary: true, disabledFor: Math.max(0, (job.retryAt || 0) - Date.now()), onClick: () => retry(job, outcome.retry) });
+      }
       if (outcome.offerCredits) buttons.push({ label: 'Buy API credits', primary: !outcome.retry, onClick: () => GM_openInTab(ACCOUNT_API_URL, { active: true, insert: true }) });
       if (outcome.offerWebDetector) buttons.push({ label: 'Use the free web detector', onClick: () => openWebDetector(job.text) });
       addActions(panel, buttons);
     });
   }
 
+  function jobId(apiKey, text) {
+    return apiKey + '\n' + text;
+  }
+
   function newJob(text, apiKey) {
-    return { text: text, apiKey: apiKey, idempotencyKey: newIdempotencyKey(crypto), createdAt: Date.now() };
+    return { id: jobId(apiKey, text), text: text, apiKey: apiKey, idempotencyKey: newIdempotencyKey(crypto), createdAt: Date.now(), retryAt: 0, request: null };
   }
 
   /** Shows the loading panel and puts the answer in it, unless the panel moved on to something else first. */
-  function waitFor(entry) {
+  function waitFor(job) {
+    const request = job.request;
     const token = showPanel((panel) => {
       const line = element('p', 'muted');
       line.appendChild(element('span', 'spinner'));
       line.appendChild(document.createTextNode('Checking the selected text…'));
       panel.appendChild(line);
     });
-    entry.request.then((outcome) => {
-      if (token === panelToken) renderOutcome(outcome, entry.job);
+    request.then((outcome) => {
+      if (token === panelToken) renderOutcome(outcome, job);
     });
   }
 
   function startCheck(job) {
     const request = checkText(GM_xmlhttpRequest, { baseUrl: SITE, apiKey: job.apiKey, text: job.text, idempotencyKey: job.idempotencyKey }, Date.now)
-      .catch(() => ({ type: 'error', message: 'Something went wrong while checking. Retry to fetch the result. You won\'t be charged twice.', retry: 'same' }));
-    const entry = { job: job, request: request };
-    pending = entry;
-    request.then(() => {
-      if (pending === entry) pending = null;
-    });
-    waitFor(entry);
+      .catch(() => ({ type: 'error', message: 'Something went wrong while checking. Retry to fetch the result. You won\'t be charged twice.', retry: 'same' }))
+      .then((outcome) => {
+        job.request = null;
+        if (outcome.retry === 'same') {
+          // The check may have gone through: keep its request ID for the next try on the same text.
+          job.retryAt = Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0);
+        } else if (unsettled.get(job.id) === job) {
+          unsettled.delete(job.id);
+        }
+        return outcome;
+      });
+    job.request = request;
+    unsettled.set(job.id, job);
+    waitFor(job);
+  }
+
+  /** Sends the same request again (same key, same request ID), or waits for the copy already in flight. */
+  function resend(job) {
+    if (job.request) {
+      waitFor(job);
+      return;
+    }
+    if (Date.now() - job.createdAt > RETRY_WINDOW_MS) {
+      if (unsettled.get(job.id) === job) unsettled.delete(job.id);
+      showMessage('This check is too old to retry without a new charge. Select the text and choose "Check selected text for AI" to run a new check.');
+      return;
+    }
+    if (Date.now() < job.retryAt) {
+      showMessage('The detector asked to wait before trying this text again. Try again in ' + formatWait(Math.ceil((job.retryAt - Date.now()) / 1000)) + '.');
+      return;
+    }
+    startCheck(job);
   }
 
   function retry(job, mode) {
-    const apiKey = GM_getValue(API_KEY_STORAGE, '');
+    const apiKey = isolated ? GM_getValue(API_KEY_STORAGE, '') : '';
     // The retry must go out with the key that made the original request; with another account's
     // key the same request ID would start a new, separately charged check.
     if (apiKey !== job.apiKey) {
@@ -550,11 +624,8 @@
         : 'Your API key was removed. Select the text and choose "Check selected text for AI" to open the free web detector.');
       return;
     }
-    if (mode === 'same' && Date.now() - job.createdAt > RETRY_WINDOW_MS) {
-      showMessage('This check started more than a day ago, so a retry could be charged again. Select the text and choose "Check selected text for AI" to run a new check.');
-      return;
-    }
-    startCheck(mode === 'same' ? job : newJob(job.text, apiKey));
+    if (mode === 'same') resend(job);
+    else startCheck(newJob(job.text, apiKey));
   }
 
   function checkSelection() {
@@ -568,18 +639,23 @@
       return;
     }
     const apiKey = GM_getValue(API_KEY_STORAGE, '');
-    if (!apiKey) {
-      openWebDetector(text);
+    if (!apiKey || !isolated) {
+      openWebDetector(text, apiKey ? NOT_ISOLATED : undefined);
       return;
     }
-    if (pending && pending.job.text === text && pending.job.apiKey === apiKey) {
-      waitFor(pending);
+    const earlier = unsettled.get(jobId(apiKey, text));
+    if (earlier && (earlier.request || Date.now() - earlier.createdAt <= RETRY_WINDOW_MS)) {
+      resend(earlier);
       return;
     }
     startCheck(newJob(text, apiKey));
   }
 
   function setApiKey() {
+    if (!isolated) {
+      showMessage(NOT_ISOLATED);
+      return;
+    }
     const entered = window.prompt('Paste your AI Checker Humanizer API key (it starts with ach_live_). It is saved in your userscript manager and only sent to aicheckerhumanizer.com.');
     if (entered === null) return;
     const key = entered.trim();

@@ -65,11 +65,12 @@ function load(options) {
   document.documentElement = root;
   document.activeElement = new FakeNode('BODY');
   document.createElement = (tag) => new FakeNode(tag.toUpperCase());
+  document.querySelector = () => null;
   document.createTextNode = (text) => { const node = new FakeNode('#text'); node.textContent = text; return node; };
   document.defaultView = { getSelection: () => ({ toString: () => selection }) };
   const FakeDate = { now: () => clock, parse: Date.parse };
   const context = {
-    GM_info: {},
+    GM_info: (options && options.info) || { sandboxMode: 'dom' },
     GM_getValue: (key, fallback) => (key in store ? store[key] : fallback),
     GM_setValue: (key, value) => { store[key] = value; },
     GM_deleteValue: (key) => { delete store[key]; },
@@ -167,6 +168,7 @@ test('Try again resends with the same key and request ID', async () => {
   const page = load({ apiKey: KEY_A });
   page.menu[CHECK]();
   await page.reply(0, apiError(503, 'detection_unavailable', { retryAfter: 5 }));
+  page.advance(5000);
   page.button('Try again').dispatch('click');
   assert.equal(page.requests.length, 2);
   assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
@@ -195,7 +197,7 @@ test('Try again refuses to reuse a request ID older than the replay window', asy
   page.advance(24 * 60 * 60 * 1000);
   page.button('Try again').dispatch('click');
   assert.equal(page.requests.length, 1);
-  assert.match(page.text(), /more than a day ago/);
+  assert.match(page.text(), /too old to retry/);
 });
 
 test('a no-verdict retry starts a new check with a new request ID', async () => {
@@ -230,4 +232,64 @@ test('Escape closes the panel', () => {
   assert.ok(page.text().length > 0);
   page.document.dispatch('keydown', { key: 'Escape' });
   assert.equal(page.text(), '');
+});
+
+test('A, then B, then A again while both are pending reuses the request for A', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.select('Text A.');
+  page.menu[CHECK]();
+  page.select('Text B.');
+  page.menu[CHECK]();
+  page.select('Text A.');
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 2);
+  await page.reply(0, ok(detectResult()));
+  assert.match(page.text(), /Likely AI-written/);
+});
+
+test('after a network failure, checking the same text again reuses the request ID', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.fail(0);
+  page.document.dispatch('keydown', { key: 'Escape' });
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+  await page.reply(1, ok(detectResult({ replayed: true })));
+  // Settled: the next check of the same text is a new check.
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 3);
+  assert.notEqual(page.requests[2].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+});
+
+test('Try again waits for Retry-After', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.reply(0, apiError(429, 'rate_limited', { retryAfter: 30 }));
+  const retry = page.button('Try again');
+  assert.equal(retry.disabled, true);
+  retry.dispatch('click');
+  assert.equal(page.requests.length, 1);
+  assert.match(page.text(), /asked to wait/);
+  page.advance(31 * 1000);
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+});
+
+test('when the manager runs the script in the page context, the API key is never asked for or used', () => {
+  const page = load({ apiKey: KEY_A, info: { sandboxMode: 'raw' } });
+  page.answerPrompt(KEY_B);
+  page.menu['Set API key']();
+  assert.equal(page.store.apiKey, KEY_A);
+  assert.match(page.text(), /page could read your API key/);
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 0);
+  assert.deepEqual(page.opened, ['https://aicheckerhumanizer.com/ai-detector']);
+});
+
+test('Violentmonkey content mode counts as isolated', async () => {
+  const page = load({ apiKey: KEY_A, info: { injectInto: 'content' } });
+  page.menu[CHECK]();
+  assert.equal(page.requests.length, 1);
 });

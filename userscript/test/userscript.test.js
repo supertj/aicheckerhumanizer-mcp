@@ -65,6 +65,16 @@ test('idempotency keys are UUID v4 and valid for the API header', () => {
   assert.notEqual(key, core.newIdempotencyKey(webcrypto));
 });
 
+test('isolation check accepts only the isolated modes the managers report', () => {
+  assert.equal(core.isolatedFromPage({ sandboxMode: 'dom' }), true);
+  assert.equal(core.isolatedFromPage({ injectInto: 'content' }), true);
+  assert.equal(core.isolatedFromPage({ sandboxMode: 'js' }), false);
+  assert.equal(core.isolatedFromPage({ sandboxMode: 'raw' }), false);
+  assert.equal(core.isolatedFromPage({ injectInto: 'page' }), false);
+  assert.equal(core.isolatedFromPage({}), false);
+  assert.equal(core.isolatedFromPage(null), false);
+});
+
 test('API key format matches the keys the site issues', () => {
   assert.ok(core.API_KEY_PATTERN.test('ach_live_' + 'Ab3'.repeat(10) + 'xy'));
   assert.ok(!core.API_KEY_PATTERN.test('ach_live_short'));
