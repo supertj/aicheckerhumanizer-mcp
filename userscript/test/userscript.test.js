@@ -75,6 +75,11 @@ test('isolation check accepts only the isolated modes the managers report', () =
   assert.equal(core.isolatedFromPage(null), false);
 });
 
+test('fingerprints are stable and differ for different input', () => {
+  assert.equal(core.fingerprint('a\nb'), core.fingerprint('a\nb'));
+  assert.notEqual(core.fingerprint('key\ntext one'), core.fingerprint('key\ntext two'));
+});
+
 test('API key format matches the keys the site issues', () => {
   assert.ok(core.API_KEY_PATTERN.test('ach_live_' + 'Ab3'.repeat(10) + 'xy'));
   assert.ok(!core.API_KEY_PATTERN.test('ach_live_short'));

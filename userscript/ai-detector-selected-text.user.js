@@ -333,8 +333,26 @@
     return Boolean(info) && (info.sandboxMode === 'dom' || info.injectInto === 'content');
   }
 
+  /**
+   * A short fingerprint of the API key and the selected text (cyrb53), so the request ID for a text can be
+   * remembered across page loads without storing the text or the key a second time. A rare collision
+   * only makes the API answer idempotency_conflict, which starts a fresh check.
+   */
+  function fingerprint(value) {
+    let h1 = 0xdeadbeef;
+    let h2 = 0x41c6ce57;
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      h1 = Math.imul(h1 ^ code, 2654435761);
+      h2 = Math.imul(h2 ^ code, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return (4294967296 * (2097151 & h2) + (h1 >>> 0)).toString(36);
+  }
+
   const core = {
-    API_KEY_PATTERN, isolatedFromPage, readSelection, newIdempotencyKey, retryAfterSeconds, formatWait,
+    API_KEY_PATTERN, isolatedFromPage, fingerprint, readSelection, newIdempotencyKey, retryAfterSeconds, formatWait,
     interpretResponse, postDetect, checkText,
   };
 
@@ -350,7 +368,7 @@
     :host { all: initial; }
     .panel {
       --bg: #ffffff; --fg: #18181b; --muted: #52525b; --border: #e4e4e7; --soft: #f4f4f5;
-      --ai: #dc2626; --ai-soft: #fee2e2; --mixed: #b45309; --mixed-soft: #fef3c7; --human: #15803d; --primary: #2563eb;
+      --ai: #dc2626; --ai-soft: #fee2e2; --mixed: #b45309; --mixed-soft: #fef3c7; --human: #15803d; --primary: #2563eb; --on-primary: #ffffff;
       position: fixed; right: 16px; bottom: 16px; z-index: 2147483647;
       width: min(380px, calc(100vw - 32px)); max-height: min(70vh, 560px); overflow: auto;
       box-sizing: border-box; padding: 14px 16px 16px; border: 1px solid var(--border); border-radius: 10px;
@@ -360,7 +378,7 @@
     @media (prefers-color-scheme: dark) {
       .panel {
         --bg: #18181b; --fg: #f4f4f5; --muted: #a1a1aa; --border: #3f3f46; --soft: #27272a;
-        --ai: #f87171; --ai-soft: #450a0a; --mixed: #fbbf24; --mixed-soft: #422006; --human: #4ade80; --primary: #60a5fa;
+        --ai: #f87171; --ai-soft: #450a0a; --mixed: #fbbf24; --mixed-soft: #422006; --human: #4ade80; --primary: #60a5fa; --on-primary: #0b1220;
       }
     }
     .head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
@@ -383,7 +401,7 @@
     .muted { color: var(--muted); }
     .actions { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
     .actions button { all: unset; box-sizing: border-box; cursor: pointer; text-align: center; padding: 7px 12px; border-radius: 6px; font-weight: 500; border: 1px solid var(--border); color: var(--fg); }
-    .actions button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+    .actions button.primary { background: var(--primary); border-color: var(--primary); color: var(--on-primary); }
     .actions button:hover { filter: brightness(0.95); }
     .actions button:disabled { opacity: 0.5; cursor: default; filter: none; }
     .actions button:focus-visible, .close:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
@@ -394,14 +412,16 @@
   let host = null;
   let container = null;
   let body = null;
+  // Where the next panel goes: inside the modal dialog that holds the selection, if there is one.
+  let mountTarget = null;
   // Every new panel content bumps this, so a late answer can't replace whatever the panel shows now.
   let panelToken = 0;
-  // Checks whose outcome isn't settled, by API key and exact text: still waiting for an answer, or
-  // failed in a way where the check may have gone through. Running the command on the same text again
-  // reuses the request ID (or waits for the request in flight) instead of starting a second, separately
-  // charged check.
-  const unsettled = new Map();
-  const MAX_UNSETTLED = 20;
+  // Checks on this page that are in flight or may have gone through, by API key and exact text.
+  const jobs = new Map();
+  // Request IDs by fingerprint of key and text, kept in the manager's storage for the API's replay window.
+  // Checking the same text again within that window, even after a reload, reuses the ID: the API then
+  // returns the saved result instead of charging again.
+  const REQUEST_IDS_STORAGE = 'requestIds';
   const isolated = isolatedFromPage(typeof GM_info === 'object' ? GM_info : null);
   const NOT_ISOLATED = 'Your userscript manager runs this script inside the page on this site, where the page could read an API key. The script doesn\'t use your key here, so checks open the free web detector instead.';
 
@@ -440,11 +460,31 @@
     root.appendChild(element('style', '', STYLE));
   }
 
-  /** An open modal dialog makes the rest of the page inert, so the panel has to live inside it. */
-  function panelParent() {
+  function isModal(node) {
     try {
-      const modal = document.querySelector('dialog:modal');
-      if (modal) return modal;
+      return node.tagName === 'DIALOG' && node.matches(':modal');
+    } catch (error) {
+      return false;
+    }
+  }
+
+  /** The open modal dialog around a node (crossing shadow roots), or null. */
+  function modalAround(node) {
+    let current = node && node.nodeType !== 1 ? node.parentNode : node;
+    while (current) {
+      if (isModal(current)) return current;
+      current = current.parentNode || (current.host !== undefined ? current.host : null);
+    }
+    return null;
+  }
+
+  /** An open modal dialog makes the rest of the page inert, so the panel has to live inside the top one. */
+  function panelParent() {
+    if (mountTarget && mountTarget.isConnected && isModal(mountTarget)) return mountTarget;
+    try {
+      const modals = document.querySelectorAll('dialog:modal');
+      // The most recently opened modal is on top; without a selection to go by, the last one in the page is the best guess.
+      if (modals.length) return modals[modals.length - 1];
     } catch (error) {
       // Browsers without :modal have no inert modal dialogs to work around.
     }
@@ -506,8 +546,16 @@
   }
 
   function openWebDetector(text, detail) {
-    GM_setClipboard(text, 'text');
-    GM_openInTab(DETECTOR_URL, { active: true, insert: true });
+    let opened = false;
+    const open = () => {
+      if (opened) return;
+      opened = true;
+      GM_openInTab(DETECTOR_URL, { active: true, insert: true });
+    };
+    // Tampermonkey calls back once the text is on the clipboard; open the detector after that so
+    // the paste has the selection in it. Managers without the callback get a short fallback wait.
+    GM_setClipboard(text, 'text', open);
+    setTimeout(open, 1000);
     showMessage(
       'Copied the selected text. Paste it into the AI detector in the new tab.',
       detail || 'To see results here instead, choose "Set API key" in the userscript menu.'
@@ -554,30 +602,41 @@
     });
   }
 
-  function jobId(apiKey, text) {
-    return apiKey + '\n' + text;
-  }
-
-  function newJob(text, apiKey) {
-    return { id: jobId(apiKey, text), text: text, apiKey: apiKey, idempotencyKey: newIdempotencyKey(crypto), createdAt: Date.now(), retryAt: 0, request: null };
-  }
-
-  /** Drops jobs that can't be retried any more, and the oldest ones past the cap. Jobs in flight stay. */
-  function pruneUnsettled() {
+  /** Saved request IDs that are still inside the replay window. */
+  function savedRequestIds() {
+    const saved = GM_getValue(REQUEST_IDS_STORAGE, {});
+    const fresh = {};
     const now = Date.now();
-    unsettled.forEach((job, id) => {
-      if (!job.request && now - job.createdAt > RETRY_WINDOW_MS) unsettled.delete(id);
+    Object.keys(saved && typeof saved === 'object' ? saved : {}).forEach((print) => {
+      const entry = saved[print];
+      if (entry && typeof entry.id === 'string' && typeof entry.at === 'number' && now - entry.at <= RETRY_WINDOW_MS) fresh[print] = entry;
     });
-    for (const [id, job] of unsettled) {
-      if (unsettled.size <= MAX_UNSETTLED) break;
-      if (!job.request) unsettled.delete(id);
+    return fresh;
+  }
+
+  function forgetRequestId(job) {
+    const saved = savedRequestIds();
+    if (saved[job.print] && saved[job.print].id === job.idempotencyKey) {
+      delete saved[job.print];
+      GM_setValue(REQUEST_IDS_STORAGE, saved);
     }
   }
 
-  /** Shows an answer on screen. A final answer is done with once the user has seen it. */
-  function showOutcome(job, outcome) {
-    renderOutcome(outcome, job);
-    if (job.finalOutcome && unsettled.get(job.id) === job) unsettled.delete(job.id);
+  /** The job for this key and text: the one on this page, or one rebuilt from a saved request ID, or a new one. */
+  function jobFor(text, apiKey, fresh) {
+    const id = apiKey + '\n' + text;
+    const print = fingerprint(id);
+    const saved = savedRequestIds();
+    const reuse = !fresh && saved[print];
+    const job = {
+      id: id, print: print, text: text, apiKey: apiKey,
+      idempotencyKey: reuse ? reuse.id : newIdempotencyKey(crypto),
+      createdAt: reuse ? reuse.at : Date.now(),
+      retryAt: 0, request: null, lastOutcome: null,
+    };
+    saved[print] = { id: job.idempotencyKey, at: job.createdAt };
+    GM_setValue(REQUEST_IDS_STORAGE, saved);
+    return job;
   }
 
   /** Shows the loading panel and puts the answer in it, unless the panel moved on to something else first. */
@@ -590,7 +649,7 @@
       panel.appendChild(line);
     });
     request.then((outcome) => {
-      if (token === panelToken) showOutcome(job, outcome);
+      if (token === panelToken) renderOutcome(outcome, job);
     });
   }
 
@@ -604,16 +663,15 @@
           // The check may have gone through: keep its request ID for the next try on the same text.
           job.retryAt = Date.now() + (typeof outcome.retryAfter === 'number' ? outcome.retryAfter * 1000 : 0);
         } else {
-          // Final answer. Keep it until it has been on screen, so closing the panel early and checking
-          // the same text again shows this answer instead of paying for a second check.
-          job.finalOutcome = true;
+          if (jobs.get(job.id) === job) jobs.delete(job.id);
+          // The API saved an answer under this ID that a retry would only replay (no verdict because too
+          // much went unscored, or a conflicting request): the next check of this text needs a new ID.
+          if (outcome.retry === 'new') forgetRequestId(job);
         }
         return outcome;
       });
     job.request = request;
-    job.finalOutcome = false;
-    unsettled.set(job.id, job);
-    pruneUnsettled();
+    jobs.set(job.id, job);
     waitFor(job);
   }
 
@@ -624,7 +682,7 @@
       return;
     }
     if (Date.now() - job.createdAt > RETRY_WINDOW_MS) {
-      if (unsettled.get(job.id) === job) unsettled.delete(job.id);
+      if (jobs.get(job.id) === job) jobs.delete(job.id);
       showMessage('This check is too old to retry without a new charge. Select the text and choose "Check selected text for AI" to run a new check.');
       return;
     }
@@ -647,10 +705,20 @@
       return;
     }
     if (mode === 'same') resend(job);
-    else startCheck(newJob(job.text, apiKey));
+    else startCheck(jobFor(job.text, apiKey, true));
+  }
+
+  /** The node the selection lives in: the focused text field, or where the page selection starts. */
+  function selectionNode() {
+    let active = document.activeElement;
+    while (active && active.shadowRoot && active.shadowRoot.activeElement) active = active.shadowRoot.activeElement;
+    if (active && (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA')) return active;
+    const selection = document.defaultView && document.defaultView.getSelection ? document.defaultView.getSelection() : null;
+    return selection && selection.anchorNode ? selection.anchorNode : null;
   }
 
   function checkSelection() {
+    mountTarget = modalAround(selectionNode());
     const text = readSelection(document);
     if (text === null) {
       showMessage('Text in password fields is never sent. Select other text and try again.');
@@ -670,17 +738,18 @@
       openWebDetector(text);
       return;
     }
-    pruneUnsettled();
-    const earlier = unsettled.get(jobId(apiKey, text));
-    if (earlier && earlier.finalOutcome) {
-      showOutcome(earlier, earlier.lastOutcome);
-      return;
-    }
-    if (earlier) {
+    const earlier = jobs.get(apiKey + '\n' + text);
+    if (earlier && Date.now() - earlier.createdAt <= RETRY_WINDOW_MS) {
       resend(earlier);
       return;
     }
-    startCheck(newJob(text, apiKey));
+    startCheck(jobFor(text, apiKey, false));
+  }
+
+  /** Forgets every unsettled check and saved request ID: they belong to a key that's no longer used. */
+  function forgetChecks() {
+    jobs.clear();
+    GM_deleteValue(REQUEST_IDS_STORAGE);
   }
 
   function setApiKey() {
@@ -696,14 +765,14 @@
       showMessage('That doesn\'t look like an AI Checker Humanizer API key. Keys start with ach_live_ followed by 32 letters and numbers.');
       return;
     }
+    // Saving the same key again keeps pending checks, so their retries still can't be charged twice.
+    if (key !== GM_getValue(API_KEY_STORAGE, '')) forgetChecks();
     GM_setValue(API_KEY_STORAGE, key);
-    // Unsettled checks belong to the old key and can't be resent with this one; forget them and their text.
-    unsettled.clear();
     showMessage('API key saved. Select text and choose "Check selected text for AI" to see results here.');
   }
 
   function removeApiKey() {
-    unsettled.clear();
+    forgetChecks();
     if (!isolated) {
       GM_deleteValue(API_KEY_STORAGE);
       showMessage('Any saved API key was removed. Checks open the free web detector.');

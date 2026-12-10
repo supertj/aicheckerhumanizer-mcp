@@ -51,7 +51,7 @@ function findAll(node, predicate, found) {
 }
 
 function load(options) {
-  const store = {};
+  const store = (options && options.store) || {};
   if (options && options.apiKey) store.apiKey = options.apiKey;
   const requests = [];
   const keyReads = [];
@@ -77,7 +77,7 @@ function load(options) {
     GM_deleteValue: (key) => { delete store[key]; },
     GM_registerMenuCommand: (name, callback) => { menu[name] = callback; },
     GM_openInTab: (url) => opened.push(url),
-    GM_setClipboard: (text) => clipboard.push(text),
+    GM_setClipboard: (text, type, done) => { clipboard.push(text); if (done) done(); },
     GM_xmlhttpRequest: (details) => { requests.push(details); return { abort() {} }; },
     document,
     window: { prompt: () => promptAnswer },
@@ -257,10 +257,10 @@ test('after a network failure, checking the same text again reuses the request I
   assert.equal(page.requests.length, 2);
   assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
   await page.reply(1, ok(detectResult({ replayed: true })));
-  // Settled: the next check of the same text is a new check.
+  // Within the replay window, checking it again asks for the saved result under the same ID (no new charge).
   page.menu[CHECK]();
   assert.equal(page.requests.length, 3);
-  assert.notEqual(page.requests[2].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+  assert.equal(page.requests[2].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
 });
 
 test('Try again waits for Retry-After', async () => {
@@ -302,18 +302,51 @@ test('Violentmonkey content mode counts as isolated', async () => {
   assert.equal(page.requests.length, 1);
 });
 
-test('an answer that arrives after the panel was closed is shown on the next check of the same text', async () => {
+test('an answer that arrived after the panel was closed is fetched again with the same request ID', async () => {
   const page = load({ apiKey: KEY_A });
   page.menu[CHECK]();
   page.document.dispatch('keydown', { key: 'Escape' });
   await page.reply(0, ok(detectResult()));
   assert.equal(page.text(), '');
   page.menu[CHECK]();
-  assert.equal(page.requests.length, 1);
-  assert.match(page.text(), /Likely AI-written/);
-  // Once seen, checking the same text again is a new check.
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
+  await page.reply(1, ok(detectResult({ replayed: true })));
+  assert.match(page.text(), /Saved result, no new charge/);
+});
+
+test('the request ID survives a page reload, and the saved IDs hold neither the text nor the key', async () => {
+  const store = {};
+  const first = load({ apiKey: KEY_A, store });
+  first.menu[CHECK]();
+  await first.fail(0);
+  const second = load({ store });
+  second.menu[CHECK]();
+  assert.equal(second.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
+  const saved = JSON.stringify(store.requestIds);
+  assert.ok(!saved.includes(KEY_A) && !saved.includes('Remote work'));
+});
+
+test('a saved request ID expires after the replay window', async () => {
+  const store = {};
+  const first = load({ apiKey: KEY_A, store });
+  first.menu[CHECK]();
+  await first.reply(0, ok(detectResult()));
+  const later = load({ store });
+  later.advance(24 * 60 * 60 * 1000);
+  later.menu[CHECK]();
+  assert.notEqual(later.requests[0].headers['Idempotency-Key'], first.requests[0].headers['Idempotency-Key']);
+});
+
+test('saving the same key again keeps the request ID for a pending retry', async () => {
+  const page = load({ apiKey: KEY_A });
+  page.menu[CHECK]();
+  await page.fail(0);
+  page.answerPrompt(KEY_A);
+  page.menu['Set API key']();
   page.menu[CHECK]();
   assert.equal(page.requests.length, 2);
+  assert.equal(page.requests[1].headers['Idempotency-Key'], page.requests[0].headers['Idempotency-Key']);
 });
 
 test('saving a new key forgets unsettled checks made with the old one', async () => {
