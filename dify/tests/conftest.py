@@ -59,7 +59,7 @@ def client_module(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     import client
 
-    client._uncertain_keys.clear()
+    client._retry_keys.clear()
     return client
 
 

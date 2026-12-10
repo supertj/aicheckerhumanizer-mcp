@@ -29,9 +29,9 @@ LOOKUP_TIMEOUT = 10  # A task lookup is a quick read; a short timeout keeps the 
 HUMANIZE_WAIT = 90
 POLL_INTERVAL = 3
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
-# The API keeps an idempotency key for 24 hours; forget ours a little earlier.
-UNCERTAIN_KEY_SECONDS = 23 * 3600
-_UNCERTAIN_KEYS_MAX = 1000
+# The API keeps an idempotency key for 24 hours from the first request; stop reusing ours earlier.
+RETRY_KEY_SECONDS = 23 * 3600
+_RETRY_KEYS_MAX = 1000
 
 
 class ApiError(Exception):
@@ -73,39 +73,57 @@ def idempotency_key(value: Any) -> str | None:
     return value
 
 
-# Keys of submissions that may have reached the API without us seeing the answer, by request
-# fingerprint. Dify's retry-on-failure calls the tool again with the same inputs and no key, so
-# without this a retry would get a fresh key and could run (and bill) the same work twice.
-# Only a SHA-256 of the inputs is kept, never the text. A call that gets a definite answer
-# forgets its key, so running the same text again later is a new request.
-_uncertain_keys: dict[str, tuple[str, float]] = {}
-_uncertain_lock = threading.Lock()
+# Idempotency keys by request fingerprint, for calls that leave idempotency_key empty. Dify's
+# retry-on-failure calls the tool again with the same inputs and no key; with a fresh key each
+# time, a retry after a lost response could run and bill the same work twice. So a call takes the
+# key already registered for its inputs, or registers a new one before sending, and the key stays
+# until the API gives a definite answer for it. Identical calls running at the same time therefore
+# share one key and get the same result. The expiry counts from the first use, inside the API's
+# 24-hour window. Only a SHA-256 of the inputs is kept, never the text.
+_retry_keys: dict[str, tuple[str, float]] = {}
+_retry_lock = threading.Lock()
+
+
+def _answered(error: ApiError) -> bool:
+    """Whether the API looked at this key and turned the request down, so the key can be dropped.
+
+    The API checks the idempotency key before anything but the rate limit, so any other 4xx means
+    no earlier attempt with this key was accepted. 409 (still in progress) and 429 leave it open.
+    """
+    status = error.details.get("httpStatus")
+    return isinstance(status, int) and 400 <= status < 500 and status not in (409, 429)
 
 
 def with_idempotency_key(provided: Any, fingerprint: list[Any], call: Callable[[str], Any]) -> Any:
-    """Run ``call`` with the caller's key, the key of an earlier uncertain attempt, or a new key."""
+    """Run ``call`` with the caller's key, or the key registered for these inputs."""
     key = idempotency_key(provided)
     if key is not None:
         return call(key)
     digest = hashlib.sha256(json.dumps(fingerprint).encode()).hexdigest()
-    with _uncertain_lock:
+    with _retry_lock:
         now = monotonic()
-        for stale in [item for item, (_, until) in _uncertain_keys.items() if until <= now]:
-            del _uncertain_keys[stale]
-        key = _uncertain_keys[digest][0] if digest in _uncertain_keys else str(uuid4())
+        for stale in [item for item, (_, until) in _retry_keys.items() if until <= now]:
+            del _retry_keys[stale]
+        if digest in _retry_keys:
+            key = _retry_keys[digest][0]
+        else:
+            if len(_retry_keys) >= _RETRY_KEYS_MAX:
+                _retry_keys.pop(next(iter(_retry_keys)))
+            key = str(uuid4())
+            _retry_keys[digest] = (key, now + RETRY_KEY_SECONDS)
+
+    def forget():
+        with _retry_lock:
+            if _retry_keys.get(digest, (None,))[0] == key:
+                del _retry_keys[digest]
+
     try:
         result = call(key)
     except ApiError as error:
-        with _uncertain_lock:
-            if error.details.get("idempotency_key") == key:
-                if len(_uncertain_keys) >= _UNCERTAIN_KEYS_MAX and digest not in _uncertain_keys:
-                    _uncertain_keys.pop(next(iter(_uncertain_keys)))
-                _uncertain_keys[digest] = (key, monotonic() + UNCERTAIN_KEY_SECONDS)
-            else:
-                _uncertain_keys.pop(digest, None)
+        if _answered(error):
+            forget()
         raise
-    with _uncertain_lock:
-        _uncertain_keys.pop(digest, None)
+    forget()
     return result
 
 
@@ -269,9 +287,8 @@ def humanize(key: str, text: str, mode: str, strength: str, idem: str) -> dict[s
         status = result.get("status")
         if isinstance(status, str) and status in TERMINAL_STATUSES:
             return {**info, **result, "taskId": task}
-        pending = dict(info)
-        if isinstance(status, str):
-            pending["status"] = status
+        # Keep the latest fields (expiresAt, creditsReserved, units...) for a task that is still running.
+        pending = {**info, **result, "taskId": task}
         # A replay without a status can be checked at once unless Retry-After says to wait.
         delay = max(POLL_INTERVAL if isinstance(status, str) else 0, retry_after or 0)
         if delay >= deadline - monotonic():

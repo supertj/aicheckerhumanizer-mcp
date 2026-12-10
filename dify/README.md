@@ -16,17 +16,17 @@ Check text for AI writing and rewrite it in a Dify workflow, chatflow or agent. 
 ## Setup
 
 1. Create an API key. Sign in to AI Checker Humanizer and add a key in the API section of your account page. The authorization dialog in Dify links to that page. Your first key comes with 5,000 trial credits for 30 days; the trial needs a verified, non-disposable email address and is given once per account and email address. Prices and limits for each endpoint are on the [AI humanizer API](https://aicheckerhumanizer.com/ai-humanizer-api) and [AI detector API](https://aicheckerhumanizer.com/ai-detector-api) pages.
-2. In Dify, install the plugin, open its authorization settings and paste the key into **API Key**. Dify checks the key when you save it. The check is a balance lookup and uses no credits.
+2. In Dify, install AI Checker Humanizer from the Marketplace. To run your own build instead, package this folder with the Dify plugin CLI (`dify plugin package ./dify`) and upload the resulting `.difypkg` file on the Plugins page with **Install plugin > Local Package File**. A self-hosted Dify accepts an unsigned package only when the plugin daemon's `FORCE_VERIFYING_SIGNATURE` is `false`. Open the plugin's authorization settings and paste the key into **API Key**. Dify checks the key when you save it. The check is a balance lookup and uses no credits.
 3. Add the tools to a workflow node or an agent.
 
 ## Usage
 
-Each tool returns the API's JSON response in `json` and a short result in `text`. It also sets these variables for later workflow nodes:
+Each tool returns the API's JSON response in `json` and a plain-text result in `text`. It also sets these variables for later workflow nodes:
 
 - Detect AI Text: `has_verdict`, and `score` when the API returns one. `text` is a one-line summary such as `AI score 87/100. Verdict: likely_ai.`
 - Humanize Text and Get Humanize Result: `output` (the full rewritten text, empty until it's ready), `status` and `task_id`. `text` is the rewritten text when there is one. If Humanize Text can't check the task's status before it returns, the JSON has `lookupError` and the task ID is still set.
 
-A typical workflow runs Detect AI Text, branches on `score` with an IF/ELSE node, and sends high-scoring text to Humanize Text. An agent can use all three tools; when Humanize Text hands back a task ID, the agent can pass it to Get Humanize Result.
+A typical workflow runs Detect AI Text, checks `has_verdict` with an IF/ELSE node, then compares `score` and sends high-scoring text to Humanize Text. An agent can use all three tools; when Humanize Text hands back a task ID, the agent can pass it to Get Humanize Result.
 
 ### Detection
 
@@ -55,7 +55,7 @@ Detection costs one credit per scored word, and only when there's a verdict. Eac
 
 A failed call stops the tool with a message that includes the API's error code and HTTP status, for example when credits run out (HTTP 402) or the hourly limit is reached (HTTP 429, with `retryAfter` in seconds).
 
-If a Detect AI Text or Humanize Text call fails after the request may have reached the API, such as a network error or a server error, the message includes an `idempotency_key`. Retry within 24 hours with the same text, the same options and that key, and the same work won't use credits twice: a repeated check returns the saved result, and a repeated rewrite returns the original task. If you left `idempotency_key` empty, the plugin remembers the key of such a failed call and uses it again when the same inputs come back, for example from a node's retry-on-failure setting. A plugin restart clears that memory. To start over after a failed or cancelled rewrite, leave `idempotency_key` empty.
+If a Detect AI Text or Humanize Text call fails after the request may have reached the API, such as a network error or a server error, the message includes an `idempotency_key`. Retry within 24 hours with the same text, the same options and that key, and the same work won't use credits twice: a repeated check returns the saved result, and a repeated rewrite returns the original task. If you leave `idempotency_key` empty, the plugin keeps the key it used for those inputs until the API gives a definite answer, and uses it again when the same inputs come back, for example from a node's retry-on-failure setting. Identical calls that run at the same time share that key and get the same result. A plugin restart clears this memory. To start over after a failed or cancelled rewrite, leave `idempotency_key` empty.
 
 ## Connection requirements
 

@@ -178,8 +178,11 @@ def test_humanize_returns_the_task_when_the_wait_runs_out(api, run_tool, client_
     result = run_tool("humanize_text", {"text": TEXT, "idempotency_key": "post-7"})
 
     assert result["variables"] == {"output": "", "status": "running", "task_id": TASK_ID}
-    assert result["json"][0] == {"taskId": TASK_ID, "idempotency_key": "post-7", "skippedWords": 3,
-                                 "status": "running"}
+    payload = result["json"][0]
+    assert {key: payload[key] for key in ("taskId", "idempotency_key", "skippedWords", "status")} == {
+        "taskId": TASK_ID, "idempotency_key": "post-7", "skippedWords": 3, "status": "running"}
+    assert payload["expiresAt"] == ACCEPTED["expiresAt"]
+    assert payload["creditsReserved"] == 215
     assert "Get Humanize Result" in result["text"][0]
     assert clock.seconds < client_module.HUMANIZE_WAIT
 
@@ -270,16 +273,51 @@ def test_uncertain_keys_are_kept_per_input_and_not_after_a_rejection(api, run_to
     assert keys[3] != keys[0]
 
 
-def test_uncertain_keys_expire(api, run_tool, client_module, clock):
-    api.reply(503, {"error": "unavailable", "message": "The service is temporarily unavailable."})
-    with pytest.raises(client_module.ApiError):
-        run_tool("detect_ai_text", {"text": TEXT})
-    clock.seconds += client_module.UNCERTAIN_KEY_SECONDS
+def test_retry_keys_expire_counting_from_the_first_attempt(api, run_tool, client_module, clock):
+    for _ in range(2):
+        api.reply(503, {"error": "unavailable", "message": "The service is temporarily unavailable."})
+        with pytest.raises(client_module.ApiError):
+            run_tool("detect_ai_text", {"text": TEXT})
+        clock.seconds += client_module.RETRY_KEY_SECONDS - 60
     api.reply(200, DETECTION)
     run_tool("detect_ai_text", {"text": TEXT})
-    first, second = (sent["headers"]["idempotency-key"] for sent in api.requests)
-    assert first != second
-    assert client_module._uncertain_keys == {}
+    first, second, third = (sent["headers"]["idempotency-key"] for sent in api.requests)
+    assert first == second != third
+    assert client_module._retry_keys == {}
+
+
+def test_rate_limited_retry_keeps_the_key(api, run_tool, client_module):
+    api.reply(503, {"error": "unavailable", "message": "The service is temporarily unavailable."})
+    api.reply(429, {"error": "rate_limited", "message": "Hourly or concurrent request limit reached.", "retryAfter": 9})
+    api.reply(409, {"error": "in_progress", "message": "Still being processed.", "retryAfter": 2})
+    for _ in range(3):
+        with pytest.raises(client_module.ApiError):
+            run_tool("detect_ai_text", {"text": TEXT})
+    api.reply(200, {**DETECTION, "replayed": True})
+    run_tool("detect_ai_text", {"text": TEXT})
+    keys = {sent["headers"]["idempotency-key"] for sent in api.requests}
+    assert len(keys) == 1
+
+
+def test_identical_calls_in_flight_share_one_key(client_module):
+    seen = []
+
+    def outer(key):
+        seen.append(key)
+        client_module.with_idempotency_key(None, ["detect", "k", "same"], seen.append)
+        client_module.with_idempotency_key(None, ["detect", "k", "other"], seen.append)
+        return {}
+
+    client_module.with_idempotency_key(None, ["detect", "k", "same"], outer)
+    assert seen[0] == seen[1] != seen[2]
+    assert client_module._retry_keys == {}
+
+
+def test_a_callers_key_bypasses_the_registry(client_module):
+    seen = []
+    client_module.with_idempotency_key("mine-1", ["detect", "k", "same"], seen.append)
+    assert seen == ["mine-1"]
+    assert client_module._retry_keys == {}
 
 
 def test_humanize_lookup_network_failure_returns_the_task(api, run_tool, client_module, clock, monkeypatch):
