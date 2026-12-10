@@ -1,0 +1,36 @@
+identity:
+  name: get_humanize_result
+  author: aicheckerhumanizer
+  label:
+    en_US: Get Humanize Result
+description:
+  human:
+    en_US: Get the status and text of a rewrite started by Humanize Text. Results are kept for about 70 minutes.
+  llm: >-
+    Gets the status and rewritten text of a task started by humanize_text. Use it when humanize_text returned a
+    task_id without a finished status. Results are kept for about 70 minutes after submission.
+parameters:
+  - name: task_id
+    type: string
+    required: true
+    label:
+      en_US: Task ID
+    human_description:
+      en_US: The task ID returned by Humanize Text.
+    llm_description: The task_id returned by humanize_text.
+    form: llm
+output_schema:
+  type: object
+  properties:
+    output:
+      type: string
+      description: The full rewritten text. Empty while the rewrite is running or when it failed.
+    status:
+      type: string
+      description: queued, running, completed, partial, unchanged, failed or cancelled.
+    task_id:
+      type: string
+      description: The rewrite task ID.
+extra:
+  python:
+    source: tools/get_humanize_result.py
