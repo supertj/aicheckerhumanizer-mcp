@@ -71,13 +71,16 @@ defmodule AiCheckerHumanizer do
     * `:api_key` - your API key (`ach_live_...`). Defaults to the
       `AICHECKERHUMANIZER_API_KEY` environment variable.
     * `:base_url` - defaults to `"#{@default_base_url}"`. Must be an HTTPS URL.
-    * `:receive_timeout` - milliseconds to wait for each response. Defaults to
-      `#{@default_receive_timeout}`, which covers the 60-second limit on detection.
+    * `:receive_timeout` - milliseconds to wait for response data. Defaults to
+      `#{@default_receive_timeout}`, which covers the 60-second limit on detection. Like
+      Req's option of the same name, it applies to each wait for data, not to the whole
+      request. Connecting and waiting for a pooled connection have their own timeouts,
+      which you can set through `:req_options` (`:connect_options`, `:pool_timeout`).
     * `:max_retries` - automatic retries per request. Defaults to `#{@default_max_retries}`.
       Set to `0` to turn retries off.
     * `:req_options` - extra options passed to `Req.new/1`, for example
       `[plug: {Req.Test, MyStub}]` in tests. They can't change the base URL, the
-      authorization or redirects, which stay off.
+      authorization or redirects, which stay off. `:aws_sigv4` isn't accepted.
 
   Raises `ArgumentError` when no API key is given or the base URL isn't HTTPS.
   """
@@ -99,6 +102,10 @@ defmodule AiCheckerHumanizer do
     end
 
     base_url = validate_base_url!(opts[:base_url])
+
+    if Keyword.has_key?(opts[:req_options], :aws_sigv4) do
+      raise ArgumentError, ":aws_sigv4 would replace the API key; it isn't supported"
+    end
 
     unless is_integer(opts[:max_retries]) and opts[:max_retries] >= 0 do
       raise ArgumentError, ":max_retries must be a non-negative integer"
@@ -173,8 +180,9 @@ defmodule AiCheckerHumanizer do
     * `:max_wait` - milliseconds to wait for the result once the server has accepted the
       rewrite. Defaults to `#{@default_max_wait}`. Status checks that are still running
       at the deadline are abandoned. With `0`, returns the accepted task right away;
-      fetch it later with `get_humanize_result/2`. The submission itself is limited by
-      the client's `:receive_timeout` and `:max_retries`.
+      fetch it later with `get_humanize_result/2`. The submission doesn't count against
+      `:max_wait`: it runs to completion, under the client's timeouts and `:max_retries`,
+      so that you get the task ID.
     * `:poll_interval` - milliseconds between status checks. Defaults to
       `#{@default_poll_interval}`. A longer `Retry-After` from the server wins.
 
@@ -310,17 +318,48 @@ defmodule AiCheckerHumanizer do
     end
   end
 
-  # Runs one status check in a separate process so a slow response can't hold the
-  # caller past the deadline. Req's own retries are off for the same reason.
+  # Runs one status check in a separate, unlinked process so a slow response can't
+  # hold the caller past the deadline, and a crash can't take the caller down with it.
+  # Req's own retries are off for the same reason.
   defp timed_fetch(state, task_id) do
-    remaining = max(state.deadline - now(), 1)
-    receive_timeout = min(remaining, state.client.req.options[:receive_timeout])
-    options = [retry: false, receive_timeout: receive_timeout]
-    check = Task.async(fn -> fetch_task(state.client, task_id, options) end)
+    remaining = state.deadline - now()
 
-    case Task.yield(check, remaining) || Task.shutdown(check, :brutal_kill) do
-      {:ok, result} -> result
-      nil -> :deadline
+    if remaining <= 0 do
+      :deadline
+    else
+      caller = self()
+      ref = make_ref()
+      callers = [caller | Process.get(:"$callers", [])]
+      receive_timeout = min(remaining, state.client.req.options[:receive_timeout])
+      options = [retry: false, receive_timeout: receive_timeout]
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          # Lets Req.Test stubs owned by the caller answer this process.
+          Process.put(:"$callers", callers)
+          send(caller, {ref, fetch_task(state.client, task_id, options)})
+        end)
+
+      receive do
+        {^ref, result} ->
+          Process.demonitor(monitor, [:flush])
+          result
+
+        {:DOWN, ^monitor, :process, ^pid, reason} ->
+          {:error, exception_error({:client_failure, reason})}
+      after
+        remaining ->
+          Process.exit(pid, :kill)
+          Process.demonitor(monitor, [:flush])
+
+          receive do
+            {^ref, _late} -> :ok
+          after
+            0 -> :ok
+          end
+
+          :deadline
+      end
     end
   end
 
@@ -472,17 +511,12 @@ defmodule AiCheckerHumanizer do
     }
   end
 
-  defp exception_error({:client_failure, %RuntimeError{} = exception}) do
+  # The failure reason can hold the request, including the API key and the text, so
+  # it stays out of the message.
+  defp exception_error({:client_failure, _reason}) do
     %Error{
       code: "transport_error",
-      message: "The request to AI Checker Humanizer failed: " <> Exception.message(exception)
-    }
-  end
-
-  defp exception_error({:client_failure, reason}) do
-    %Error{
-      code: "transport_error",
-      message: "The request to AI Checker Humanizer failed: " <> inspect(reason)
+      message: "The request to AI Checker Humanizer failed before a response arrived."
     }
   end
 

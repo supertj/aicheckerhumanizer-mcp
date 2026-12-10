@@ -78,6 +78,10 @@ defmodule AiCheckerHumanizerTest do
     test "rejects unknown options and a negative retry count" do
       assert_raise ArgumentError, fn -> AiCheckerHumanizer.new(api_key: "k", apikey: "k") end
       assert_raise ArgumentError, fn -> AiCheckerHumanizer.new(api_key: "k", max_retries: -1) end
+
+      assert_raise ArgumentError, ~r/aws_sigv4/, fn ->
+        AiCheckerHumanizer.new(api_key: "k", req_options: [aws_sigv4: [service: :s3]])
+      end
     end
 
     test "keeps the base URL, key and redirect setting over req_options" do
@@ -347,8 +351,18 @@ defmodule AiCheckerHumanizerTest do
 
       assert {:error, error} = AiCheckerHumanizer.detect(client(), "Text", idempotency_key: "k10")
       assert error.code == "transport_error"
-      assert error.message =~ "unable to provide a connection"
       assert error.idempotency_key == "k10"
+    end
+
+    test "keeps the key and text out of a client failure message" do
+      Req.Test.expect(@stub, fn conn ->
+        exit({:pool_failure, conn.req_headers, "Private draft text"})
+      end)
+
+      assert {:error, error} = AiCheckerHumanizer.detect(client(), "Private draft text")
+      assert error.code == "transport_error"
+      refute inspect(error) =~ "ach_live_test"
+      refute inspect(error) =~ "Private draft text"
     end
 
     test "keeps the key for a gateway error page" do
@@ -468,6 +482,16 @@ defmodule AiCheckerHumanizerTest do
                AiCheckerHumanizer.humanize(client(), "Draft.", max_wait: 1_000, poll_interval: 0)
 
       assert error.body["status"] == "running"
+    end
+
+    test "keeps the task ID when a status check crashes" do
+      Req.Test.expect(@stub, &json(&1, 202, task("queued")))
+      # A killed worker stands in for any crash without writing a crash report.
+      Req.Test.expect(@stub, fn _conn -> Process.exit(self(), :kill) end)
+      Req.Test.expect(@stub, &json(&1, 200, task("completed")))
+
+      assert {:ok, %{"status" => "completed"}} =
+               AiCheckerHumanizer.humanize(client(), "Draft.", poll_interval: 0)
     end
 
     test "keeps polling after a temporary error" do
