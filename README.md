@@ -99,10 +99,11 @@ MCP and REST share one API key and one credit balance. Word limits, concurrency 
 
 ## LangChain and Hermes Agent
 
-This repository also has two integrations that call the REST API directly:
+This repository also has integrations that call the REST API directly:
 
 - [`langchain/`](langchain/): the `langchain-aicheckerhumanizer` package on [PyPI](https://pypi.org/project/langchain-aicheckerhumanizer/). `AICheckerHumanizerToolkit` gives you detection, rewriting and result lookup as LangChain tools, with sync and async calls.
 - [`hermes/`](hermes/): a plugin for Hermes Agent with the same four tools as the MCP server. Install it with `hermes plugins install 'https://github.com/supertj/aicheckerhumanizer-mcp#hermes'`.
+- [`userscript/`](userscript/): a Tampermonkey and Violentmonkey userscript that checks text you select on any page. Without an API key it opens the web detector; with a key it shows the score and flagged sentences in a panel on the page.
 
 ## Links
 
