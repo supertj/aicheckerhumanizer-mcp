@@ -9,7 +9,7 @@ description:
   llm: >-
     Checks whether text was written by AI. Returns a 0-100 score for the whole text (higher means more likely AI),
     a verdict label (likely_ai, mixed or likely_human), and for English and Portuguese a score and color for each
-    sentence. Spanish and French get a whole-text verdict only. Accepts up to 10,000 words; a verdict needs at least
+    sentence. Spanish and French get a whole-text score and verdict only. Accepts up to 10,000 words; a verdict needs at least
     150 English words, or 200 Spanish, Portuguese or French words. If there is no verdict, reason explains why.
 parameters:
   - name: text
@@ -35,9 +35,12 @@ parameters:
 output_schema:
   type: object
   properties:
+    has_verdict:
+      type: boolean
+      description: Whether the text got a verdict. Without one, score is not set and reason in the JSON says why.
     score:
       type: number
-      description: 0-100 AI score for the whole text, or null when there is no verdict.
+      description: 0-100 AI score for the whole text. Not set when the API returns no score.
 extra:
   python:
     source: tools/detect_ai_text.py

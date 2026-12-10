@@ -4,7 +4,7 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from client import MODES, STRENGTHS, ApiError, api_key, humanize, idempotency_key, rewrite_messages
+from client import MODES, STRENGTHS, ApiError, api_key, humanize, rewrite_messages, with_idempotency_key
 
 
 class HumanizeTextTool(Tool):
@@ -19,6 +19,10 @@ class HumanizeTextTool(Tool):
                 "invalid_request",
                 "Use mode standard, academic, casual or concise, and strength light, medium or heavy.",
             )
-        idem = idempotency_key(tool_parameters.get("idempotency_key"))
-        result = humanize(api_key(self.runtime.credentials), text, mode, strength, idem)
+        key = api_key(self.runtime.credentials)
+        result = with_idempotency_key(
+            tool_parameters.get("idempotency_key"),
+            ["humanize", key, text, mode, strength],
+            lambda idem: humanize(key, text, mode, strength, idem),
+        )
         yield from rewrite_messages(self, result)

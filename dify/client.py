@@ -1,9 +1,11 @@
 """Calls to the AI Checker Humanizer REST API, shared by the Dify tools and the provider."""
 
+import hashlib
 import json
 import math
 import re
-from collections.abc import Mapping
+import threading
+from collections.abc import Callable, Mapping
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from sys import get_int_max_str_digits
@@ -21,11 +23,15 @@ TERMINAL_STATUSES = frozenset({"completed", "partial", "unchanged", "failed", "c
 
 DETECT_TIMEOUT = 65  # The synchronous detection endpoint can run for 60 seconds.
 OTHER_TIMEOUT = 30
+LOOKUP_TIMEOUT = 10  # A task lookup is a quick read; a short timeout keeps the wait close to HUMANIZE_WAIT.
 # Dify keeps a tool call open for minutes, but agents and chat apps wait on it,
 # so a slow rewrite hands back its task ID instead of blocking for longer.
 HUMANIZE_WAIT = 90
 POLL_INTERVAL = 3
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
+# The API keeps an idempotency key for 24 hours; forget ours a little earlier.
+UNCERTAIN_KEY_SECONDS = 23 * 3600
+_UNCERTAIN_KEYS_MAX = 1000
 
 
 class ApiError(Exception):
@@ -56,15 +62,51 @@ def api_key(credentials: Mapping[str, Any]) -> str:
     return key
 
 
-def idempotency_key(value: Any) -> str:
-    """The caller's key, or a new one so a retried submission can't use credits twice."""
+def idempotency_key(value: Any) -> str | None:
+    """The caller's key, or None when the caller left it empty."""
     if value is None or value == "":
-        return str(uuid4())
+        return None
     if not isinstance(value, str) or not _IDEMPOTENCY_KEY.fullmatch(value):
         raise ApiError(
             "invalid_request", "Use 1 to 128 visible ASCII characters (! through ~) for idempotency_key."
         )
     return value
+
+
+# Keys of submissions that may have reached the API without us seeing the answer, by request
+# fingerprint. Dify's retry-on-failure calls the tool again with the same inputs and no key, so
+# without this a retry would get a fresh key and could run (and bill) the same work twice.
+# Only a SHA-256 of the inputs is kept, never the text. A call that gets a definite answer
+# forgets its key, so running the same text again later is a new request.
+_uncertain_keys: dict[str, tuple[str, float]] = {}
+_uncertain_lock = threading.Lock()
+
+
+def with_idempotency_key(provided: Any, fingerprint: list[Any], call: Callable[[str], Any]) -> Any:
+    """Run ``call`` with the caller's key, the key of an earlier uncertain attempt, or a new key."""
+    key = idempotency_key(provided)
+    if key is not None:
+        return call(key)
+    digest = hashlib.sha256(json.dumps(fingerprint).encode()).hexdigest()
+    with _uncertain_lock:
+        now = monotonic()
+        for stale in [item for item, (_, until) in _uncertain_keys.items() if until <= now]:
+            del _uncertain_keys[stale]
+        key = _uncertain_keys[digest][0] if digest in _uncertain_keys else str(uuid4())
+    try:
+        result = call(key)
+    except ApiError as error:
+        with _uncertain_lock:
+            if error.details.get("idempotency_key") == key:
+                if len(_uncertain_keys) >= _UNCERTAIN_KEYS_MAX and digest not in _uncertain_keys:
+                    _uncertain_keys.pop(next(iter(_uncertain_keys)))
+                _uncertain_keys[digest] = (key, monotonic() + UNCERTAIN_KEY_SECONDS)
+            else:
+                _uncertain_keys.pop(digest, None)
+        raise
+    with _uncertain_lock:
+        _uncertain_keys.pop(digest, None)
+    return result
 
 
 def task_id(value: Any) -> str | None:
@@ -186,7 +228,7 @@ def detect(key: str, text: str, idem: str) -> dict[str, Any]:
     return result
 
 
-def get_task(key: str, task: str, *, timeout: float = OTHER_TIMEOUT) -> tuple[dict[str, Any], int | None]:
+def get_task(key: str, task: str, *, timeout: float = LOOKUP_TIMEOUT) -> tuple[dict[str, Any], int | None]:
     try:
         result, retry_after = request(key, "GET", f"/humanize/{task}", timeout=timeout)
     except ApiError as error:
@@ -240,13 +282,10 @@ def humanize(key: str, text: str, mode: str, strength: str, idem: str) -> dict[s
         if remaining <= 0:
             return pending
         try:
-            result, retry_after = get_task(key, task, timeout=min(OTHER_TIMEOUT, remaining))
+            result, retry_after = get_task(key, task, timeout=min(LOOKUP_TIMEOUT, remaining))
         except ApiError as error:
-            if "httpStatus" in error.details:
-                error.message = f"The rewrite was accepted as task {task}, but checking it failed. {error.message}"
-                raise
-            # The task was accepted; a lookup hiccup shouldn't hide its ID.
-            pending["lookupError"] = error.code
+            # The task was accepted and can still finish: hand back its ID instead of failing the call.
+            pending["lookupError"] = {name: value for name, value in error.details.items() if name != "taskId"}
             return pending
 
 
@@ -260,8 +299,12 @@ def rewrite_text(result: dict[str, Any]) -> str:
     output = result.get("output")
     if status not in TERMINAL_STATUSES:
         text = f"The rewrite is still running as task {task}. Call Get Humanize Result with this task ID to get the text."
-        if "lookupError" in result:
-            text = f"{text} Checking its status failed just now."
+        lookup = result.get("lookupError")
+        if isinstance(lookup, dict):
+            status_note = f" (HTTP {lookup['httpStatus']})" if "httpStatus" in lookup else ""
+            text = f"{text} Checking its status failed just now{status_note}."
+            if isinstance(lookup.get("retryAfter"), int):
+                text = f"{text} Wait {lookup['retryAfter']} seconds before checking again."
         return text
     if isinstance(output, str) and output:
         return output

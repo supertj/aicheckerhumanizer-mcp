@@ -4,7 +4,7 @@ from typing import Any
 from dify_plugin import Tool
 from dify_plugin.entities.tool import ToolInvokeMessage
 
-from client import ApiError, api_key, detect, idempotency_key
+from client import ApiError, api_key, detect, with_idempotency_key
 
 
 def summary(result: dict[str, Any]) -> str:
@@ -28,8 +28,16 @@ class DetectAITextTool(Tool):
         text = tool_parameters.get("text")
         if not isinstance(text, str) or not text.strip():
             raise ApiError("invalid_request", "Provide text to check.")
-        idem = idempotency_key(tool_parameters.get("idempotency_key"))
-        result = detect(api_key(self.runtime.credentials), text, idem)
+        key = api_key(self.runtime.credentials)
+        result = with_idempotency_key(
+            tool_parameters.get("idempotency_key"),
+            ["detect", key, text],
+            lambda idem: detect(key, text, idem),
+        )
+        score = result.get("score")
         yield self.create_text_message(summary(result))
         yield self.create_json_message(result)
-        yield self.create_variable_message("score", result.get("score"))
+        # Dify rejects null variables, so a result without a verdict sets only has_verdict.
+        yield self.create_variable_message("has_verdict", isinstance(result.get("verdict"), dict))
+        if isinstance(score, int | float) and not isinstance(score, bool):
+            yield self.create_variable_message("score", score)

@@ -9,7 +9,7 @@ Check text for AI writing and rewrite it in a Dify workflow, chatflow or agent. 
 
 | Tool | Input | Output |
 | --- | --- | --- |
-| Detect AI Text (`detect_ai_text`) | `text`, up to 10,000 words. Optional `idempotency_key`. | A 0–100 score for the whole text (higher means more likely AI) and a verdict: `likely_ai`, `mixed` or `likely_human`. English and Portuguese results also give each sentence a score and a color: `ai`, `suspicious`, `human`, `unscored` or `unsupported`. Spanish and French get a whole-text verdict only. |
+| Detect AI Text (`detect_ai_text`) | `text`, up to 10,000 words. Optional `idempotency_key`. | A 0–100 score for the whole text (higher means more likely AI) and a verdict: `likely_ai`, `mixed` or `likely_human`. English and Portuguese results also give each sentence a score and a color: `ai`, `suspicious`, `human`, `unscored` or `unsupported`. Spanish and French get a whole-text score and verdict, without sentence scores. |
 | Humanize Text (`humanize_text`) | `text`, up to 3,000 words. Optional `mode` (`standard`, `academic`, `casual`, `concise`; default `standard`), `strength` (`light`, `medium`, `heavy`; default `medium`) and `idempotency_key`. | The rewritten text, or a task ID if the rewrite is still running after about 90 seconds. |
 | Get Humanize Result (`get_humanize_result`) | `task_id` from Humanize Text. | The task status and the rewritten text once it's ready. Results can be fetched for about 70 minutes after submission. |
 
@@ -23,8 +23,8 @@ Check text for AI writing and rewrite it in a Dify workflow, chatflow or agent. 
 
 Each tool returns the API's JSON response in `json` and a short result in `text`. It also sets these variables for later workflow nodes:
 
-- Detect AI Text: `score`, or null when there's no verdict. `text` is a one-line summary such as `AI score 87/100. Verdict: likely_ai.`
-- Humanize Text and Get Humanize Result: `output` (the full rewritten text, empty until it's ready), `status` and `task_id`. `text` is the rewritten text when there is one.
+- Detect AI Text: `has_verdict`, and `score` when the API returns one. `text` is a one-line summary such as `AI score 87/100. Verdict: likely_ai.`
+- Humanize Text and Get Humanize Result: `output` (the full rewritten text, empty until it's ready), `status` and `task_id`. `text` is the rewritten text when there is one. If Humanize Text can't check the task's status before it returns, the JSON has `lookupError` and the task ID is still set.
 
 A typical workflow runs Detect AI Text, branches on `score` with an IF/ELSE node, and sends high-scoring text to Humanize Text. An agent can use all three tools; when Humanize Text hands back a task ID, the agent can pass it to Get Humanize Result.
 
@@ -43,7 +43,7 @@ A verdict needs at least 150 English words, or 200 Spanish, Portuguese or French
 | `failed` | No rewrite was returned and no credits were used. `reason` is `not_humanized`, `queue_timeout`, `unavailable` or `cancelled`. |
 | `cancelled` | The task was cancelled before it started because the purchase behind its credits was reversed. No credits were used. |
 
-If every paragraph to rewrite is in English and the input has at least 150 English words that make up at least 80% of all words, the API returns a rewrite only if its detector rates the full text likely human. Otherwise the task ends as `failed` with reason `not_humanized`. In that case `mode` controls the rewrite and `strength` has no effect.
+If every paragraph to rewrite is in English and the input has at least 150 English words that make up at least 80% of all words, `mode` controls the rewrite and `strength` has no effect. The API then returns a rewrite only if its detector rates the full text likely human; otherwise the task ends as `failed` with reason `not_humanized`.
 
 `skippedWords` in the JSON counts words left unchanged because the selected mode doesn't support their language.
 
@@ -55,7 +55,7 @@ Detection costs one credit per scored word, and only when there's a verdict. Eac
 
 A failed call stops the tool with a message that includes the API's error code and HTTP status, for example when credits run out (HTTP 402) or the hourly limit is reached (HTTP 429, with `retryAfter` in seconds).
 
-If a Detect AI Text or Humanize Text call fails after the request may have reached the API, such as a network error or a server error, the message includes an `idempotency_key`. Retry within 24 hours with the same text, the same options and that key, and the same work won't use credits twice: a repeated check returns the saved result, and a repeated rewrite returns the original task. To start over after a failed or cancelled rewrite, leave `idempotency_key` empty.
+If a Detect AI Text or Humanize Text call fails after the request may have reached the API, such as a network error or a server error, the message includes an `idempotency_key`. Retry within 24 hours with the same text, the same options and that key, and the same work won't use credits twice: a repeated check returns the saved result, and a repeated rewrite returns the original task. If you left `idempotency_key` empty, the plugin remembers the key of such a failed call and uses it again when the same inputs come back, for example from a node's retry-on-failure setting. A plugin restart clears that memory. To start over after a failed or cancelled rewrite, leave `idempotency_key` empty.
 
 ## Connection requirements
 

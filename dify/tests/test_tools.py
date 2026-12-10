@@ -50,7 +50,7 @@ def test_detect_returns_summary_json_and_score(api, run_tool):
 
     assert result["text"] == ["AI score 87/100. Verdict: likely_ai."]
     assert result["json"] == [DETECTION]
-    assert result["variables"] == {"score": 87}
+    assert result["variables"] == {"has_verdict": True, "score": 87}
     sent = api.requests[0]
     assert (sent["method"], sent["path"]) == ("POST", "/api/v1/detect")
     assert sent["body"] == {"text": TEXT}
@@ -70,7 +70,7 @@ def test_detect_without_verdict_reports_reason(api, run_tool):
                     "languages": [], "sentences": [], "creditsCharged": 0, "creditsRemaining": 5000})
     result = run_tool("detect_ai_text", {"text": TEXT})
     assert result["text"] == ["No verdict (too_short)."]
-    assert result["variables"] == {"score": None}
+    assert result["variables"] == {"has_verdict": False}
 
 
 def test_detect_summarizes_per_language_verdicts(api, run_tool):
@@ -223,15 +223,63 @@ def test_humanize_expired_replay_is_an_error(api, run_tool, client_module, clock
     assert len(api.requests) == 1
 
 
-def test_humanize_lookup_error_keeps_the_task_id(api, run_tool, client_module, clock):
+def test_humanize_lookup_error_returns_the_accepted_task(api, run_tool, clock):
     api.reply(202, ACCEPTED)
     api.reply(429, {"error": "rate_limited", "message": "Hourly or concurrent request limit reached.",
                     "retryAfter": 60}, {"Retry-After": "60"})
+    result = run_tool("humanize_text", {"text": TEXT})
+    lookup = result["json"][0]["lookupError"]
+    assert (lookup["error"], lookup["httpStatus"], lookup["retryAfter"]) == ("rate_limited", 429, 60)
+    assert result["variables"] == {"output": "", "status": "queued", "task_id": TASK_ID}
+    assert "(HTTP 429)" in result["text"][0] and "Wait 60 seconds" in result["text"][0]
+
+
+def test_a_retry_after_an_uncertain_failure_reuses_the_key(api, run_tool, client_module):
+    api.reply(503, {"error": "unavailable", "message": "The service is temporarily unavailable."})
     with pytest.raises(client_module.ApiError) as raised:
+        run_tool("detect_ai_text", {"text": TEXT})
+    first_key = raised.value.details["idempotency_key"]
+
+    api.reply(200, {**DETECTION, "replayed": True})
+    run_tool("detect_ai_text", {"text": TEXT})
+    api.reply(200, DETECTION)
+    run_tool("detect_ai_text", {"text": TEXT})
+
+    keys = [sent["headers"]["idempotency-key"] for sent in api.requests]
+    assert keys[0] == keys[1] == first_key
+    assert keys[2] != first_key
+
+
+def test_uncertain_keys_are_kept_per_input_and_not_after_a_rejection(api, run_tool, client_module, clock):
+    api.reply(503, {"error": "unavailable", "message": "The service is temporarily unavailable."})
+    with pytest.raises(client_module.ApiError):
         run_tool("humanize_text", {"text": TEXT})
-    assert raised.value.details["taskId"] == TASK_ID
-    assert raised.value.details["httpStatus"] == 429
-    assert str(raised.value).startswith(f"The rewrite was accepted as task {TASK_ID}")
+    api.reply(402, {"error": "insufficient_credits", "message": "Not enough API credits for this request."})
+    with pytest.raises(client_module.ApiError):
+        run_tool("humanize_text", {"text": TEXT, "mode": "casual"})
+    api.reply(402, {"error": "insufficient_credits", "message": "Not enough API credits for this request."})
+    with pytest.raises(client_module.ApiError):
+        run_tool("humanize_text", {"text": TEXT})
+    api.reply(202, ACCEPTED)
+    api.reply(200, COMPLETED)
+    run_tool("humanize_text", {"text": TEXT})
+
+    keys = [sent["headers"].get("idempotency-key") for sent in api.requests if sent["method"] == "POST"]
+    assert keys[1] != keys[0]
+    assert keys[2] == keys[0]
+    assert keys[3] != keys[0]
+
+
+def test_uncertain_keys_expire(api, run_tool, client_module, clock):
+    api.reply(503, {"error": "unavailable", "message": "The service is temporarily unavailable."})
+    with pytest.raises(client_module.ApiError):
+        run_tool("detect_ai_text", {"text": TEXT})
+    clock.seconds += client_module.UNCERTAIN_KEY_SECONDS
+    api.reply(200, DETECTION)
+    run_tool("detect_ai_text", {"text": TEXT})
+    first, second = (sent["headers"]["idempotency-key"] for sent in api.requests)
+    assert first != second
+    assert client_module._uncertain_keys == {}
 
 
 def test_humanize_lookup_network_failure_returns_the_task(api, run_tool, client_module, clock, monkeypatch):
@@ -245,7 +293,7 @@ def test_humanize_lookup_network_failure_returns_the_task(api, run_tool, client_
 
     monkeypatch.setattr(client_module, "request", flaky)
     result = run_tool("humanize_text", {"text": TEXT, "idempotency_key": "post-7"})
-    assert result["json"][0]["lookupError"] == "network_error"
+    assert result["json"][0]["lookupError"] == {"error": "network_error"}
     assert result["variables"]["task_id"] == TASK_ID
     assert "Checking its status failed" in result["text"][0]
 
