@@ -43,6 +43,21 @@
 // títulos van numerados) para no tener que pasársela otra vez.
 #let _config = state("pliego-tfg-config", (etiquetas: _etiquetas-por-defecto, numerar-titulos: true))
 
+// Copia del contenido sin notas al pie, para repetir el título de un
+// capítulo (cabecera, índice, referencias) sin repetir su nota. Recorre
+// secuencias y elementos con cuerpo (negrita, cursiva...); lo demás se deja.
+#let _sin-notas(contenido) = {
+  if type(contenido) != content { return contenido }
+  if contenido.func() == footnote { return [] }
+  if contenido.has("children") {
+    return contenido.children.map(_sin-notas).join()
+  }
+  if contenido.has("body") and contenido.func() in (strong, emph, underline, smallcaps, highlight, overline, strike) {
+    return (contenido.func())(_sin-notas(contenido.body))
+  }
+  contenido
+}
+
 #let _fecha-larga(fecha) = {
   if type(fecha) == datetime {
     [#_meses.at(fecha.month() - 1) de #fecha.year()]
@@ -297,13 +312,12 @@
     if anteriores.len() == 0 { return }
     let capitulo = anteriores.last()
     // Las notas al pie del título se quedan en el título, no en la cabecera.
-    show footnote: none
     let texto = if capitulo.numbering == none {
-      capitulo.body
+      _sin-notas(capitulo.body)
     } else {
       let numero = numbering(capitulo.numbering, ..counter(heading).at(capitulo.location()))
       let prefijo = if _en-anexos.at(capitulo.location()) { etiquetas.anexo + " " } else { "" }
-      [#prefijo#numero. #capitulo.body]
+      [#prefijo#numero. #_sin-notas(capitulo.body)]
     }
     set text(size: 0.8em, style: "italic")
     let lado = if doble-cara and calc.even(pagina) { left } else { right }
@@ -409,7 +423,8 @@
     let etiqueta = if it.supplement == auto { destino.supplement } else { it.supplement }
     if type(etiqueta) == function { etiqueta = etiqueta(destino) }
     let separador = if etiqueta in (none, []) { [] } else { [ ] }
-    link(destino.location())[#etiqueta#separador«#destino.body»]
+    // Una nota al pie del título no se repite en cada referencia.
+    link(destino.location())[#etiqueta#separador«#_sin-notas(destino.body)»]
   }
 
   // Figuras, tablas y ecuaciones
@@ -449,30 +464,36 @@
     stroke: (_, y) => if y == 0 { (top: 1pt) } else { none },
   )
   show table: it => {
+    // La tabla ya reconstruida lleva esta etiqueta y se deja tal cual.
+    if it.at("label", default: none) == <pliego-tfg-tabla> { return it }
     let campos = it.fields()
     let celdas = campos.remove("children")
     let _ = campos.remove("label", default: none)
-    if celdas.len() > 0 and celdas.last().func() == table.hline {
-      return it
-    }
     let columnas = campos.at("columns", default: 1)
-    let num-columnas = if type(columnas) == int { columnas } else if type(columnas) == array { columnas.len() } else { 1 }
-    let filas-cabecera = 1
-    if celdas.len() > 0 and celdas.first().func() == table.header {
-      let ocupadas = celdas
-        .first()
-        .children
-        .filter(c => c.func() not in (table.hline, table.vline))
-        .map(c => if c.func() == table.cell { c.at("colspan", default: 1) } else { 1 })
-        .sum(default: 0)
-      filas-cabecera = calc.max(1, calc.ceil(ocupadas / num-columnas))
-    }
+    let num-columnas = if type(columnas) == int { columnas } else if type(columnas) == array { calc.max(1, columnas.len()) } else { 1 }
+    // Superficie de una lista de celdas, en celdas sueltas: así se sabe
+    // cuántas filas ocupa, contando las que se extienden por varias
+    // columnas o filas.
+    let superficie(lista) = lista
+      .filter(c => c.func() not in (table.hline, table.vline, table.header, table.footer))
+      .map(c => if c.func() == table.cell { c.at("colspan", default: 1) * c.at("rowspan", default: 1) } else { 1 })
+      .sum(default: 0)
+    let cabecera = celdas.filter(c => c.func() == table.header)
+    let celdas-cabecera = cabecera.map(h => h.children).flatten()
+    let filas-totales = calc.ceil((superficie(celdas) + superficie(celdas-cabecera)) / num-columnas)
+    // Una tabla vacía no lleva rayas añadidas (no hay filas donde ponerlas).
+    if filas-totales == 0 { return it }
+    let filas-cabecera = if cabecera.len() > 0 {
+      calc.ceil(superficie(celdas-cabecera) / num-columnas)
+    } else { 1 }
+    filas-cabecera = calc.min(calc.max(1, filas-cabecera), filas-totales)
     show table.cell: celda => {
       set text(weight: "bold") if celda.y < filas-cabecera
       celda
     }
-    table(..campos, ..celdas, table.hline(y: filas-cabecera, stroke: 0.5pt), table.hline(stroke: 1pt))
+    [#table(..campos, ..celdas, table.hline(y: filas-cabecera, stroke: 0.5pt), table.hline(stroke: 1pt)) <pliego-tfg-tabla>]
   }
+
 
   // Listas y código
   set list(indent: 1em)
@@ -491,19 +512,27 @@
   // Citas en bloque: sin sangría de primera línea.
   show quote.where(block: true): set par(first-line-indent: 0pt)
 
-  // Índices: los capítulos en negrita y algo separados; las entradas de
-  // los índices de figuras y tablas, que también son de nivel 1, se dejan
-  // como están.
-  show outline.entry.where(level: 1): it => {
-    if it.element.func() == heading {
-      set block(above: 1.1em)
-      set text(weight: "bold")
-      it
-    } else {
-      it
-    }
-  }
   set outline(indent: auto)
+  // Entradas del índice general: como las de Typst, pero sin la nota al
+  // pie que pueda llevar el título (si no, se repetiría en el índice), y
+  // con los capítulos en negrita y algo separados. Las entradas de los
+  // índices de figuras y tablas se dejan como están.
+  show outline.entry: it => {
+    if it.element.func() != heading { return it }
+    set block(above: 1.1em) if it.level == 1
+    set text(weight: "bold") if it.level == 1
+    link(it.element.location(), it.indented(it.prefix(), {
+      _sin-notas(it.body())
+      if it.fill != none {
+        [ ]
+        box(width: 1fr, it.fill)
+        [ ]
+      } else {
+        h(1fr)
+      }
+      it.page()
+    }))
+  }
 
   // Referencias
   set bibliography(

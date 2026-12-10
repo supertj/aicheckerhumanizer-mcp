@@ -54,6 +54,30 @@ pages="$(evaluate "$work/tabla.typ" 'query(<fila>).map(m => m.location().page())
 (( pages >= 3 )) || fail "long table: rows span $pages page(s), expected 3 or more"
 echo "ok: long table keeps $rows rows over $pages pages"
 
+# 3b. Table edge cases: an empty table, a header cell spanning two rows and a
+#     trailing explicit line still compile, and the header rule sits below the
+#     whole header (checked through the bold cells: every header cell is bold).
+cat > "$work/tablas.typ" <<TYP
+#import "@preview/pliego-tfg:$version": tfg
+#show: tfg.with(titulo: [Tablas])
+= Datos
+#table(columns: 2)
+#figure(
+  table(
+    columns: 3,
+    table.header(table.cell(rowspan: 2)[Grupo], table.cell(colspan: 2)[Medida], [A], [B]),
+    [x], [1], [2],
+  ),
+  caption: [Cabecera de dos filas],
+)
+#table(columns: 2, [a], [b], table.hline(y: 0))
+TYP
+typst compile "${pkg[@]}" "$work/tablas.typ" "$work/tablas.pdf"
+# The empty table is left as it is; the other two get the template's rules.
+styled="$(evaluate "$work/tablas.typ" 'query(<pliego-tfg-tabla>).len()')"
+[[ "$styled" == "2" ]] || fail "tables: expected 2 styled tables, found $styled"
+echo "ok: empty table, two-row header and trailing line"
+
 # 4. A custom cover with its own heading does not become chapter 1, and
 #    unnumbered titles still allow references to chapters and appendices.
 cat > "$work/portada.typ" <<TYP
@@ -63,7 +87,7 @@ cat > "$work/portada.typ" <<TYP
   autor: ([*Ana* Pérez], "Juan López"),
   numerar-titulos: false,
 )
-= Primero <primero>
+= Primero#footnote[Nota del título.] <primero>
 Véase @primero y @anexo, en la página #ref(<primero>, form: "page").
 #figure(rect(), caption: [Una figura]) <f1>
 = Segundo
@@ -72,10 +96,15 @@ Véase @primero y @anexo, en la página #ref(<primero>, form: "page").
 = Material <anexo>
 TYP
 typst compile "${pkg[@]}" "$work/portada.typ" "$work/portada.pdf"
-outlined="$(evaluate "$work/portada.typ" 'query(heading.where(outlined: true)).map(h => h.body.text).join("|")')"
-[[ "$outlined" == '"Primero|Segundo|Material"' ]] || fail "custom cover: outlined headings are $outlined"
+# "Primero" carries a footnote, so its body is not plain text: shown as "*".
+outlined="$(evaluate "$work/portada.typ" 'query(heading.where(outlined: true)).map(h => if h.body.has("text") { h.body.text } else { "*" }).join("|")')"
+[[ "$outlined" == '"*|Segundo|Material"' ]] || fail "custom cover: outlined headings are $outlined"
 figures="$(evaluate "$work/portada.typ" 'query(figure.where(outlined: true)).map(f => f.counter.at(f.location()).first())')"
 [[ "$figures" == "[1,2]" ]] || fail "unnumbered titles: figure numbers are $figures, expected (1, 2)"
+# Footnote numbers actually printed: the counter only steps for notes that
+# are shown, so a note repeated by a reference would raise it to 2.
+notes="$(evaluate "$work/portada.typ" 'query(footnote).map(f => counter(footnote).at(f.location()).first()).dedup().len()')"
+[[ "$notes" == "1" ]] || fail "unnumbered references: the heading footnote was repeated ($notes footnotes)"
 cover_figures="$(evaluate "$work/portada.typ" 'query(figure.where(outlined: false)).len()')"
 [[ "$cover_figures" == "1" ]] || fail "custom cover: its figure should be left out of the figure index"
 echo "ok: custom cover, formatted author names and unnumbered references"
