@@ -55,7 +55,11 @@ Detection costs one credit per scored word, and only when there's a verdict. Eac
 
 A failed call stops the tool with a message that includes the API's error code and HTTP status, for example when credits run out (HTTP 402) or the hourly limit is reached (HTTP 429, with `retryAfter` in seconds).
 
-If a Detect AI Text or Humanize Text call fails after the request may have reached the API, such as a network error or a server error, the message includes an `idempotency_key`. Retry within 24 hours with the same text, the same options and that key, and the same work won't use credits twice: a repeated check returns the saved result, and a repeated rewrite returns the original task. If you leave `idempotency_key` empty, the plugin keeps the key it used for those inputs until the API gives a definite answer, and uses it again when the same inputs come back, for example from a node's retry-on-failure setting. Identical calls that run at the same time share that key and get the same result. A plugin restart clears this memory. To start over after a failed or cancelled rewrite, leave `idempotency_key` empty.
+If a Detect AI Text or Humanize Text call fails after the request may have reached the API, such as a network error or a server error, the message includes an `idempotency_key`. Retry within 24 hours with the same text, the same options and that key, and the same work won't use credits twice: a repeated check returns the saved result, and a repeated rewrite returns the original task. When `idempotency_key` is empty, every call uses a new key, so a retry of the same call is a new request and can use credits again.
+
+If you turn on **Retry on failure** for a Detect AI Text or Humanize Text node, set the node's `idempotency_key` to `{{#sys.workflow_run_id#}}`. Retries within the same run then reuse one key, and the next run of the workflow gets a new one. If the same tool runs in more than one node of a workflow, add a different suffix in each node, such as `{{#sys.workflow_run_id#}}-intro`. Inside an iteration or loop, add the item's index as well, so each item has its own key. A key reused with different text or options is rejected with HTTP 422 (`idempotency_conflict`).
+
+To start over after a failed or cancelled rewrite, use a new `idempotency_key` or leave it empty.
 
 ## Connection requirements
 

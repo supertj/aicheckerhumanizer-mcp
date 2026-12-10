@@ -1,11 +1,9 @@
 """Calls to the AI Checker Humanizer REST API, shared by the Dify tools and the provider."""
 
-import hashlib
 import json
 import math
 import re
-import threading
-from collections.abc import Callable, Mapping
+from collections.abc import Mapping
 from datetime import UTC
 from email.utils import parsedate_to_datetime
 from sys import get_int_max_str_digits
@@ -29,9 +27,6 @@ LOOKUP_TIMEOUT = 10  # A task lookup is a quick read; a short timeout keeps the 
 HUMANIZE_WAIT = 90
 POLL_INTERVAL = 3
 _IDEMPOTENCY_KEY = re.compile(r"[\x21-\x7e]{1,128}")
-# The API keeps an idempotency key for 24 hours from the first request; stop reusing ours earlier.
-RETRY_KEY_SECONDS = 23 * 3600
-_RETRY_KEYS_MAX = 1000
 
 
 class ApiError(Exception):
@@ -62,69 +57,19 @@ def api_key(credentials: Mapping[str, Any]) -> str:
     return key
 
 
-def idempotency_key(value: Any) -> str | None:
-    """The caller's key, or None when the caller left it empty."""
+def idempotency_key(value: Any) -> str:
+    """The caller's key, or a new one for each call when it's left empty.
+
+    Dify gives a plugin no ID for a node run, so a retry can't be matched to the attempt before it.
+    Workflows that retry on failure pass {{#sys.workflow_run_id#}} instead (see README).
+    """
     if value is None or value == "":
-        return None
+        return str(uuid4())
     if not isinstance(value, str) or not _IDEMPOTENCY_KEY.fullmatch(value):
         raise ApiError(
             "invalid_request", "Use 1 to 128 visible ASCII characters (! through ~) for idempotency_key."
         )
     return value
-
-
-# Idempotency keys by request fingerprint, for calls that leave idempotency_key empty. Dify's
-# retry-on-failure calls the tool again with the same inputs and no key; with a fresh key each
-# time, a retry after a lost response could run and bill the same work twice. So a call takes the
-# key already registered for its inputs, or registers a new one before sending, and the key stays
-# until the API gives a definite answer for it. Identical calls running at the same time therefore
-# share one key and get the same result. The expiry counts from the first use, inside the API's
-# 24-hour window. Only a SHA-256 of the inputs is kept, never the text.
-_retry_keys: dict[str, tuple[str, float]] = {}
-_retry_lock = threading.Lock()
-
-
-def _answered(error: ApiError) -> bool:
-    """Whether the API looked at this key and turned the request down, so the key can be dropped.
-
-    The API checks the idempotency key before anything but the rate limit, so any other 4xx means
-    no earlier attempt with this key was accepted. 409 (still in progress) and 429 leave it open.
-    """
-    status = error.details.get("httpStatus")
-    return isinstance(status, int) and 400 <= status < 500 and status not in (409, 429)
-
-
-def with_idempotency_key(provided: Any, fingerprint: list[Any], call: Callable[[str], Any]) -> Any:
-    """Run ``call`` with the caller's key, or the key registered for these inputs."""
-    key = idempotency_key(provided)
-    if key is not None:
-        return call(key)
-    digest = hashlib.sha256(json.dumps(fingerprint).encode()).hexdigest()
-    with _retry_lock:
-        now = monotonic()
-        for stale in [item for item, (_, until) in _retry_keys.items() if until <= now]:
-            del _retry_keys[stale]
-        if digest in _retry_keys:
-            key = _retry_keys[digest][0]
-        else:
-            if len(_retry_keys) >= _RETRY_KEYS_MAX:
-                _retry_keys.pop(next(iter(_retry_keys)))
-            key = str(uuid4())
-            _retry_keys[digest] = (key, now + RETRY_KEY_SECONDS)
-
-    def forget():
-        with _retry_lock:
-            if _retry_keys.get(digest, (None,))[0] == key:
-                del _retry_keys[digest]
-
-    try:
-        result = call(key)
-    except ApiError as error:
-        if _answered(error):
-            forget()
-        raise
-    forget()
-    return result
 
 
 def task_id(value: Any) -> str | None:

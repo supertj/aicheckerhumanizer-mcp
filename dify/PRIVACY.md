@@ -1,6 +1,6 @@
 # Privacy Policy
 
-This plugin connects Dify to the AI Checker Humanizer API. It does not collect personal data for itself, has no analytics or telemetry, and stores nothing on disk. While a call is running, and after one that may have reached the API without a definite answer, it keeps a SHA-256 hash of the call's inputs and its idempotency key in memory for up to 23 hours, so a retry doesn't use credits twice. The text itself is not kept.
+This plugin connects Dify to the AI Checker Humanizer API. It does not collect personal data for itself, has no analytics or telemetry, and keeps nothing between calls, either on disk or in memory.
 
 ## Data the plugin sends
 
@@ -9,7 +9,7 @@ All requests go over HTTPS to `https://aicheckerhumanizer.com`, and nowhere else
 - **API key**: sent in the `Authorization` header of every request. Dify stores the key in its encrypted credential storage; the plugin never writes it to logs or tool output.
 - **Text**: the text you pass to Detect AI Text or Humanize Text, plus the selected `mode` and `strength` for a rewrite.
 - **Task IDs**: the ID you pass to Get Humanize Result.
-- **Idempotency key**: the key you pass, or a random one the plugin creates, so a retried request doesn't use credits twice.
+- **Idempotency key**: the key you pass, or a new random key for each call. A request sent again with the same key doesn't use credits twice.
 
 The text may contain personal data if you include it. Don't send text you aren't allowed to share with a third-party service.
 

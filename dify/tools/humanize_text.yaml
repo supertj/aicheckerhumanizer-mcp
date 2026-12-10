@@ -70,7 +70,7 @@ parameters:
     label:
       en_US: Idempotency key
     human_description:
-      en_US: Optional. Reuse the key from a failed call with the same text and options to retry without using credits twice.
+      en_US: Optional. With retry on failure turned on, set it to {{#sys.workflow_run_id#}} so retries don't use credits twice. You can also reuse the key from a failed call with the same text and options.
     llm_description: >-
       Optional. Leave empty for a new rewrite. To retry a submission that failed with a network or server error, pass
       the idempotency_key from that error with the same text, mode and strength.
