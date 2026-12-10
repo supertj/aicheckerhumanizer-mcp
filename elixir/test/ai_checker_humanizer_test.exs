@@ -391,9 +391,10 @@ defmodule AiCheckerHumanizerTest do
         json(conn, 202, task("queued", %{"skippedWords" => 0, "creditsReserved" => 50}))
       end)
 
+      # Status checks run in a worker that turns crashes into retryable errors, so the
+      # request is checked here in the test process rather than inside the stub.
       Req.Test.expect(@stub, fn conn ->
-        assert conn.method == "GET"
-        assert conn.request_path == "/api/v1/humanize/#{@task_id}"
+        send(parent, {:status_check, conn.method, conn.request_path})
         json(conn, 200, task("running"))
       end)
 
@@ -408,6 +409,7 @@ defmodule AiCheckerHumanizerTest do
 
       assert_received {:key, key}
       assert key =~ ~r/\A[0-9a-f]{8}-/
+      assert_received {:status_check, "GET", "/api/v1/humanize/" <> @task_id}
     end
 
     test "returns the accepted task when max_wait is 0" do
@@ -449,7 +451,7 @@ defmodule AiCheckerHumanizerTest do
       assert error.body["status"] == "running"
     end
 
-    test "abandons a status check that runs past the deadline" do
+    test "drops a status check that runs past the deadline" do
       Req.Test.expect(@stub, &json(&1, 202, task("queued")))
 
       Req.Test.expect(@stub, fn conn ->
@@ -484,10 +486,9 @@ defmodule AiCheckerHumanizerTest do
       assert error.body["status"] == "running"
     end
 
-    test "keeps the task ID when a status check crashes" do
+    test "keeps polling when a status check crashes" do
       Req.Test.expect(@stub, &json(&1, 202, task("queued")))
-      # A killed worker stands in for any crash without writing a crash report.
-      Req.Test.expect(@stub, fn _conn -> Process.exit(self(), :kill) end)
+      Req.Test.expect(@stub, fn _conn -> raise ArgumentError, "boom" end)
       Req.Test.expect(@stub, &json(&1, 200, task("completed")))
 
       assert {:ok, %{"status" => "completed"}} =
@@ -706,5 +707,33 @@ defmodule AiCheckerHumanizerTest do
   test "errors can be raised" do
     error = %Error{code: "rate_limited", message: "Limit reached."}
     assert_raise Error, "Limit reached.", fn -> raise error end
+  end
+end
+
+defmodule AiCheckerHumanizerGlobalDefaultsTest do
+  # Changes Req's global defaults, so it can't run alongside other tests.
+  use ExUnit.Case, async: false
+
+  test "ignores AWS signing inherited from Req's global defaults" do
+    previous = Req.default_options()
+    Req.default_options(aws_sigv4: [access_key_id: "AKID", secret_access_key: "secret"])
+
+    try do
+      client =
+        AiCheckerHumanizer.new(
+          api_key: "ach_live_test",
+          req_options: [plug: {Req.Test, __MODULE__}]
+        )
+
+      Req.Test.expect(__MODULE__, fn conn ->
+        send(self(), {:authorization, Plug.Conn.get_req_header(conn, "authorization")})
+        Req.Test.json(conn, %{"creditsRemaining" => 1, "batches" => []})
+      end)
+
+      assert {:ok, _} = AiCheckerHumanizer.balance(client)
+      assert_received {:authorization, ["Bearer ach_live_test"]}
+    after
+      Req.default_options(previous)
+    end
   end
 end

@@ -40,7 +40,7 @@ Failures come back as `{:error, %AiCheckerHumanizer.Error{}}`, with the HTTP `st
 
 The client retries dropped connections (not timeouts), 5xx responses and short `Retry-After` waits up to twice. Each check and rewrite request carries an idempotency key, generated if you don't pass `:idempotency_key`, so retrying with the same key, text and options within 24 hours won't charge twice.
 
-- If the server may have accepted a request but the answer was lost, the error's `idempotency_key` is set. Send the same text and options again with `idempotency_key: error.idempotency_key`.
+- If the server may have accepted a request but the response was lost, the error's `idempotency_key` is set. Send the same text and options again with `idempotency_key: error.idempotency_key`.
 - Once a rewrite is accepted, every error also carries its `task_id`. If the task is still running when `:max_wait` runs out, the code is `"wait_timeout"`.
 - A `"failed"` or `"cancelled"` task keeps its key. To try again, leave `:idempotency_key` out or pass a new one.
 

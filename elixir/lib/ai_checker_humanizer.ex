@@ -74,8 +74,8 @@ defmodule AiCheckerHumanizer do
     * `:receive_timeout` - milliseconds to wait for response data. Defaults to
       `#{@default_receive_timeout}`, which covers the 60-second limit on detection. Like
       Req's option of the same name, it applies to each wait for data, not to the whole
-      request. Connecting and waiting for a pooled connection have their own timeouts,
-      which you can set through `:req_options` (`:connect_options`, `:pool_timeout`).
+      request. Connecting and waiting for a pooled connection have their own timeouts in
+      Req and Finch.
     * `:max_retries` - automatic retries per request. Defaults to `#{@default_max_retries}`.
       Set to `0` to turn retries off.
     * `:req_options` - extra options passed to `Req.new/1`, for example
@@ -120,9 +120,10 @@ defmodule AiCheckerHumanizer do
         user_agent: "ai_checker_humanizer-elixir/#{@version}"
       )
       |> Req.merge(opts[:req_options])
-      # Applied last so :req_options can't send the key and text elsewhere. Redirects
-      # are off because Req would repeat a POST body to the redirect target.
-      |> Req.merge(base_url: base_url, auth: {:bearer, api_key}, redirect: false)
+      # Applied last so :req_options and Req's global defaults can't send the key and
+      # text elsewhere or swap the authorization. Redirects are off because Req would
+      # repeat a POST body to the redirect target.
+      |> Req.merge(base_url: base_url, auth: {:bearer, api_key}, redirect: false, aws_sigv4: nil)
 
     %__MODULE__{req: req, base_url: base_url}
   end
@@ -318,49 +319,64 @@ defmodule AiCheckerHumanizer do
     end
   end
 
-  # Runs one status check in a separate, unlinked process so a slow response can't
-  # hold the caller past the deadline, and a crash can't take the caller down with it.
-  # Req's own retries are off for the same reason.
+  # Runs one status check in a separate process so a slow response can't hold the
+  # caller past the deadline. The worker is linked so it stops if the caller dies; it
+  # catches every failure itself, so it can't take the caller down. Req's own retries
+  # are off so the check stays within the deadline.
   defp timed_fetch(state, task_id) do
     remaining = state.deadline - now()
 
     if remaining <= 0 do
       :deadline
     else
-      caller = self()
-      ref = make_ref()
-      callers = [caller | Process.get(:"$callers", [])]
+      # Replies go to an alias, so a reply that arrives after we stop waiting is dropped
+      # instead of sitting in the caller's mailbox.
+      reply_to = :erlang.alias()
+      callers = [self() | Process.get(:"$callers", [])]
       receive_timeout = min(remaining, state.client.req.options[:receive_timeout])
       options = [retry: false, receive_timeout: receive_timeout]
 
-      {pid, monitor} =
-        spawn_monitor(fn ->
+      worker =
+        spawn_link(fn ->
           # Lets Req.Test stubs owned by the caller answer this process.
           Process.put(:"$callers", callers)
-          send(caller, {ref, fetch_task(state.client, task_id, options)})
+          send(reply_to, {reply_to, safe_fetch_task(state.client, task_id, options)})
         end)
 
+      result =
+        receive do
+          {^reply_to, result} -> result
+        after
+          remaining -> :deadline
+        end
+
+      :erlang.unalias(reply_to)
+      Process.unlink(worker)
+      if result == :deadline, do: Process.exit(worker, :kill)
+
+      # A caller that traps exits gets an :EXIT message from the link; drop it.
       receive do
-        {^ref, result} ->
-          Process.demonitor(monitor, [:flush])
-          result
-
-        {:DOWN, ^monitor, :process, ^pid, reason} ->
-          {:error, exception_error({:client_failure, reason})}
+        {:EXIT, ^worker, _reason} -> :ok
       after
-        remaining ->
-          Process.exit(pid, :kill)
-          Process.demonitor(monitor, [:flush])
-
-          receive do
-            {^ref, _late} -> :ok
-          after
-            0 -> :ok
-          end
-
-          :deadline
+        0 -> :ok
       end
+
+      receive do
+        {^reply_to, _late} -> :ok
+      after
+        0 -> :ok
+      end
+
+      result
     end
+  end
+
+  defp safe_fetch_task(client, task_id, options) do
+    fetch_task(client, task_id, options)
+  rescue
+    exception -> {:error, exception_error({:client_failure, exception})}
+  catch
+    kind, reason -> {:error, exception_error({:client_failure, {kind, reason}})}
   end
 
   defp next_delay(state, nil), do: state.poll_interval
