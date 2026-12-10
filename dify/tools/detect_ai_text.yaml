@@ -1,0 +1,46 @@
+identity:
+  name: detect_ai_text
+  author: aicheckerhumanizer
+  label:
+    en_US: Detect AI Text
+description:
+  human:
+    en_US: Score how likely a text is to be AI-written. English and Portuguese results can also score and color each sentence.
+  llm: >-
+    Checks whether text was written by AI. Returns a 0-100 score for the whole text (higher means more likely AI),
+    a verdict label (likely_ai, mixed or likely_human), and for English and Portuguese a score and color for each
+    sentence. Spanish and French get a whole-text score and verdict only. Accepts up to 10,000 words; a verdict needs at least
+    150 English words, or 200 Spanish, Portuguese or French words. If there is no verdict, reason explains why.
+parameters:
+  - name: text
+    type: string
+    required: true
+    label:
+      en_US: Text
+    human_description:
+      en_US: The text to check, up to 10,000 words.
+    llm_description: The full text to check, up to 10,000 words.
+    form: llm
+  - name: idempotency_key
+    type: string
+    required: false
+    label:
+      en_US: Idempotency key
+    human_description:
+      en_US: Optional. With retry on failure turned on, set it to {{#sys.workflow_run_id#}} so retries don't use credits twice. You can also reuse the key from a failed call with the same text.
+    llm_description: >-
+      Optional. Leave empty for a new check. To retry a check that failed with a network or server error, pass the
+      idempotency_key from that error together with the same text.
+    form: llm
+output_schema:
+  type: object
+  properties:
+    has_verdict:
+      type: number
+      description: 1 if the text got a verdict, 0 if not. Without one, score may be unset and reason in the JSON says why.
+    score:
+      type: number
+      description: 0-100 AI score for the whole text. Not set when the API returns no score.
+extra:
+  python:
+    source: tools/detect_ai_text.py

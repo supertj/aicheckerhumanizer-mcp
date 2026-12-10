@@ -1,0 +1,92 @@
+identity:
+  name: humanize_text
+  author: aicheckerhumanizer
+  label:
+    en_US: Humanize Text
+description:
+  human:
+    en_US: Rewrite text so it reads more naturally. Waits up to about 90 seconds; a longer rewrite returns a task ID for Get Humanize Result.
+  llm: >-
+    Rewrites text so it reads more like a person wrote it, keeping the meaning. Accepts up to 3,000 words. Waits up to
+    about 90 seconds. If status is completed, partial or unchanged, output holds the full text. If the rewrite is
+    still running, call get_humanize_result with the returned task_id. If status is failed, no rewrite was returned
+    and no credits were used.
+parameters:
+  - name: text
+    type: string
+    required: true
+    label:
+      en_US: Text
+    human_description:
+      en_US: The text to rewrite, up to 3,000 words.
+    llm_description: The full text to rewrite, up to 3,000 words.
+    form: llm
+  - name: mode
+    type: select
+    required: false
+    default: standard
+    options:
+      - value: standard
+        label:
+          en_US: Standard
+      - value: academic
+        label:
+          en_US: Academic
+      - value: casual
+        label:
+          en_US: Casual
+      - value: concise
+        label:
+          en_US: Concise
+    label:
+      en_US: Mode
+    human_description:
+      en_US: Writing style for the rewrite.
+    llm_description: Writing style. One of standard, academic, casual or concise. Defaults to standard.
+    form: llm
+  - name: strength
+    type: select
+    required: false
+    default: medium
+    options:
+      - value: light
+        label:
+          en_US: Light
+      - value: medium
+        label:
+          en_US: Medium
+      - value: heavy
+        label:
+          en_US: Heavy
+    label:
+      en_US: Strength
+    human_description:
+      en_US: How much to change the wording.
+    llm_description: How much to change the wording. One of light, medium or heavy. Defaults to medium.
+    form: llm
+  - name: idempotency_key
+    type: string
+    required: false
+    label:
+      en_US: Idempotency key
+    human_description:
+      en_US: Optional. With retry on failure turned on, set it to {{#sys.workflow_run_id#}} so retries don't use credits twice. You can also reuse the key from a failed call with the same text and options.
+    llm_description: >-
+      Optional. Leave empty for a new rewrite. To retry a submission that failed with a network or server error, pass
+      the idempotency_key from that error with the same text, mode and strength.
+    form: llm
+output_schema:
+  type: object
+  properties:
+    output:
+      type: string
+      description: The full rewritten text. Empty while the rewrite is running or when it failed.
+    status:
+      type: string
+      description: queued, running, completed, partial, unchanged, failed or cancelled.
+    task_id:
+      type: string
+      description: The rewrite task ID, for Get Humanize Result.
+extra:
+  python:
+    source: tools/humanize_text.py

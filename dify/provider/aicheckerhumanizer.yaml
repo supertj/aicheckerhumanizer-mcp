@@ -1,0 +1,29 @@
+identity:
+  author: aicheckerhumanizer
+  name: aicheckerhumanizer
+  label:
+    en_US: AI Checker Humanizer
+  description:
+    en_US: Check text for AI writing and rewrite it with the AI Checker Humanizer API.
+  icon: icon.svg
+  tags:
+    - productivity
+    - education
+credentials_for_provider:
+  api_key:
+    type: secret-input
+    required: true
+    label:
+      en_US: API Key
+    placeholder:
+      en_US: ach_live_...
+    help:
+      en_US: Create an API key on your AI Checker Humanizer account page.
+    url: https://aicheckerhumanizer.com/account#api
+tools:
+  - tools/detect_ai_text.yaml
+  - tools/humanize_text.yaml
+  - tools/get_humanize_result.yaml
+extra:
+  python:
+    source: provider/aicheckerhumanizer.py
