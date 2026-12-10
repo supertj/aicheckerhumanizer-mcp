@@ -80,6 +80,33 @@ defmodule AiCheckerHumanizerTest do
       assert_raise ArgumentError, fn -> AiCheckerHumanizer.new(api_key: "k", max_retries: -1) end
     end
 
+    test "keeps the base URL, key and redirect setting over req_options" do
+      client =
+        AiCheckerHumanizer.new(
+          api_key: "ach_live_test",
+          req_options: [
+            plug: {Req.Test, @stub},
+            base_url: "http://attacker.example",
+            auth: {:bearer, "other"},
+            redirect: true
+          ]
+        )
+
+      Req.Test.expect(@stub, fn conn ->
+        assert conn.scheme == :https
+        assert conn.host == "aicheckerhumanizer.com"
+        assert conn.request_path == "/api/v1/balance"
+        assert header(conn, "authorization") == "Bearer ach_live_test"
+
+        conn
+        |> Plug.Conn.put_resp_header("location", "http://attacker.example/collect")
+        |> Plug.Conn.send_resp(307, "")
+      end)
+
+      assert {:error, %Error{status: 307, code: "http_error"}} =
+               AiCheckerHumanizer.balance(client)
+    end
+
     test "does not show the API key when inspected" do
       refute inspect(client()) =~ "ach_live_test"
     end
@@ -302,6 +329,28 @@ defmodule AiCheckerHumanizerTest do
       assert {:error, %Error{status: 429}} = AiCheckerHumanizer.detect(client(), "Text")
     end
 
+    test "does not retry a Retry-After it can't read as seconds" do
+      Req.Test.expect(@stub, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("retry-after", "Wed, 21 Oct 2099 07:28:00 GMT")
+        |> Plug.Conn.send_resp(503, "")
+      end)
+
+      assert {:error, error} = AiCheckerHumanizer.detect(client(), "Text", idempotency_key: "k9")
+      assert error.status == 503
+      assert error.retry_after == nil
+      assert error.idempotency_key == "k9"
+    end
+
+    test "returns a pool failure as an error with the key" do
+      Req.Test.expect(@stub, fn _conn -> raise "Finch was unable to provide a connection" end)
+
+      assert {:error, error} = AiCheckerHumanizer.detect(client(), "Text", idempotency_key: "k10")
+      assert error.code == "transport_error"
+      assert error.message =~ "unable to provide a connection"
+      assert error.idempotency_key == "k10"
+    end
+
     test "keeps the key for a gateway error page" do
       Req.Test.expect(@stub, 3, &Plug.Conn.send_resp(&1, 502, "<html>Bad gateway</html>"))
 
@@ -383,6 +432,41 @@ defmodule AiCheckerHumanizerTest do
       assert error.code == "wait_timeout"
       assert error.task_id == @task_id
       assert error.idempotency_key == "w1"
+      assert error.body["status"] == "running"
+    end
+
+    test "abandons a status check that runs past the deadline" do
+      Req.Test.expect(@stub, &json(&1, 202, task("queued")))
+
+      Req.Test.expect(@stub, fn conn ->
+        Process.sleep(1_000)
+        json(conn, 200, task("completed"))
+      end)
+
+      started = System.monotonic_time(:millisecond)
+
+      assert {:error, error} =
+               AiCheckerHumanizer.humanize(client(), "Draft.", max_wait: 100, poll_interval: 0)
+
+      assert System.monotonic_time(:millisecond) - started < 600
+      assert error.code == "wait_timeout"
+      assert error.task_id == @task_id
+      assert error.body["status"] == "queued"
+    end
+
+    test "waits at least as long as a Retry-After on a status response" do
+      Req.Test.expect(@stub, &json(&1, 202, task("queued")))
+
+      Req.Test.expect(@stub, fn conn ->
+        conn
+        |> Plug.Conn.put_resp_header("retry-after", "5")
+        |> json(200, task("running"))
+      end)
+
+      # The second check would have to wait 5 seconds, past the 1-second budget.
+      assert {:error, %Error{code: "wait_timeout"} = error} =
+               AiCheckerHumanizer.humanize(client(), "Draft.", max_wait: 1_000, poll_interval: 0)
+
       assert error.body["status"] == "running"
     end
 

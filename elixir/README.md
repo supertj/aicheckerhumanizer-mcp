@@ -1,6 +1,6 @@
 # AiCheckerHumanizer
 
-Elixir client for the [AI detector API](https://aicheckerhumanizer.com/ai-detector-api) and the [AI humanizer API](https://aicheckerhumanizer.com/ai-humanizer-api) from AI Checker Humanizer. It uses [Req](https://hex.pm/packages/req) for HTTP.
+Elixir client for AI Checker Humanizer, built on Req. It wraps the [AI detector API](https://aicheckerhumanizer.com/ai-detector-api) and the [AI humanizer API](https://aicheckerhumanizer.com/ai-humanizer-api).
 
 ## Installation
 
@@ -32,13 +32,13 @@ task["output"]       # the full text with rewritten paragraphs, when there is on
 
 Responses are the API's JSON, decoded into maps with string keys. Detection takes up to 10,000 words. Rewriting takes up to 3,000 words, in `:standard`, `:academic`, `:casual` or `:concise` mode and `:light`, `:medium` or `:heavy` strength.
 
-`humanize/3` submits the text and checks the task every 3 seconds, for up to 2 minutes by default (`:max_wait`, in milliseconds). Pass `max_wait: 0` to get the task back right away, then call `get_humanize_result/2` with `task["taskId"]`. Rewritten text can be fetched for about 70 minutes after submission.
+`humanize/3` submits the text and checks the task every 3 seconds. Once the server accepts the rewrite, it waits up to 2 minutes by default (`:max_wait`, in milliseconds). Pass `max_wait: 0` to get the task back right away, then call `get_humanize_result/2` with `task["taskId"]`. Rewritten text can be fetched for about 70 minutes after submission.
 
 ## Errors and retries
 
 Failures come back as `{:error, %AiCheckerHumanizer.Error{}}`, with the HTTP `status`, the API's error `code` (for example `"insufficient_credits"` or `"rate_limited"`), a `message` and `retry_after` in seconds when the server sends one.
 
-The client retries connection failures, 5xx responses and short `Retry-After` waits up to twice. Each check and rewrite request carries an idempotency key, generated if you don't pass `:idempotency_key`, so a retry within 24 hours never charges twice.
+The client retries dropped connections (not timeouts), 5xx responses and short `Retry-After` waits up to twice. Each check and rewrite request carries an idempotency key, generated if you don't pass `:idempotency_key`, so retrying with the same key, text and options within 24 hours won't charge twice.
 
 - If the server may have accepted a request but the answer was lost, the error's `idempotency_key` is set. Send the same text and options again with `idempotency_key: error.idempotency_key`.
 - Once a rewrite is accepted, every error also carries its `task_id`. If the task is still running when `:max_wait` runs out, the code is `"wait_timeout"`.
@@ -68,7 +68,7 @@ See the [API documentation](https://aicheckerhumanizer.com/docs/api) for every r
 
 ## Testing your code
 
-Pass Req options through `:req_options` to stub the API with `Req.Test`:
+Pass Req options through `:req_options` to stub the API with `Req.Test`. This needs `{:plug, "~> 1.20", only: :test}` in your deps.
 
 ```elixir
 client = AiCheckerHumanizer.new(api_key: "test", req_options: [plug: {Req.Test, MyApp.AiStub}])

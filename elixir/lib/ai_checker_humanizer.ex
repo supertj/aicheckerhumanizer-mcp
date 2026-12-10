@@ -22,7 +22,8 @@ defmodule AiCheckerHumanizer do
   The client retries a request up to `:max_retries` times (2 by default) after a
   connection failure other than a timeout, or after HTTP 409, 429, 500, 502, 503 or 504.
   It waits for `Retry-After` when the server sends one. It doesn't retry when that wait
-  is longer than 10 seconds, or a 409 or 429 that comes without one.
+  is longer than 10 seconds or isn't a number of seconds, or a 409 or 429 that comes
+  without one.
 
   When the server may have accepted a request but the client couldn't read the answer
   (a timeout, a dropped connection, a 5xx, an unreadable 2xx response, `in_progress` or
@@ -75,7 +76,8 @@ defmodule AiCheckerHumanizer do
     * `:max_retries` - automatic retries per request. Defaults to `#{@default_max_retries}`.
       Set to `0` to turn retries off.
     * `:req_options` - extra options passed to `Req.new/1`, for example
-      `[plug: {Req.Test, MyStub}]` in tests.
+      `[plug: {Req.Test, MyStub}]` in tests. They can't change the base URL, the
+      authorization or redirects, which stay off.
 
   Raises `ArgumentError` when no API key is given or the base URL isn't HTTPS.
   """
@@ -104,8 +106,6 @@ defmodule AiCheckerHumanizer do
 
     req =
       Req.new(
-        base_url: base_url,
-        auth: {:bearer, api_key},
         receive_timeout: opts[:receive_timeout],
         retry: &retry/2,
         max_retries: opts[:max_retries],
@@ -113,6 +113,9 @@ defmodule AiCheckerHumanizer do
         user_agent: "ai_checker_humanizer-elixir/#{@version}"
       )
       |> Req.merge(opts[:req_options])
+      # Applied last so :req_options can't send the key and text elsewhere. Redirects
+      # are off because Req would repeat a POST body to the redirect target.
+      |> Req.merge(base_url: base_url, auth: {:bearer, api_key}, redirect: false)
 
     %__MODULE__{req: req, base_url: base_url}
   end
@@ -167,11 +170,13 @@ defmodule AiCheckerHumanizer do
     * `:mode` - `:standard` (default), `:academic`, `:casual` or `:concise`.
     * `:strength` - `:light`, `:medium` (default) or `:heavy`.
     * `:idempotency_key` - 1–128 visible ASCII characters. Generated when omitted.
-    * `:max_wait` - milliseconds to wait for the result, counted from the start of the
-      call. Defaults to `#{@default_max_wait}`. With `0`, returns the accepted task right
-      away; fetch it later with `get_humanize_result/2`.
+    * `:max_wait` - milliseconds to wait for the result once the server has accepted the
+      rewrite. Defaults to `#{@default_max_wait}`. Status checks that are still running
+      at the deadline are abandoned. With `0`, returns the accepted task right away;
+      fetch it later with `get_humanize_result/2`. The submission itself is limited by
+      the client's `:receive_timeout` and `:max_retries`.
     * `:poll_interval` - milliseconds between status checks. Defaults to
-      `#{@default_poll_interval}`.
+      `#{@default_poll_interval}`. A longer `Retry-After` from the server wins.
 
   Once the server has accepted the rewrite, every error carries the task ID in
   `:task_id`. If the task is still running when `:max_wait` runs out, the error code is
@@ -194,7 +199,6 @@ defmodule AiCheckerHumanizer do
     strength = enum!(opts[:strength], @strengths, :strength)
     max_wait = non_negative!(opts[:max_wait], :max_wait)
     poll_interval = non_negative!(opts[:poll_interval], :poll_interval)
-    deadline = now() + max_wait
 
     body = %{text: text, mode: mode, strength: strength}
 
@@ -205,12 +209,19 @@ defmodule AiCheckerHumanizer do
         error = response_error(%{response | status: 410})
         {:error, %{error | task_id: error.body["taskId"]}}
 
-      {:ok, %Req.Response{status: status, body: %{"taskId" => task_id} = task}}
+      {:ok, %Req.Response{status: status, body: %{"taskId" => task_id} = task} = response}
       when status in 200..299 and is_binary(task_id) and task_id != "" ->
         if terminal?(task) or max_wait == 0 do
           {:ok, task}
         else
-          poll(client, task, key, deadline, poll_interval, poll_interval)
+          state = %{
+            client: client,
+            key: key,
+            deadline: now() + max_wait,
+            poll_interval: poll_interval
+          }
+
+          poll(state, task, next_delay(state, retry_after(response)))
         end
 
       other ->
@@ -230,7 +241,7 @@ defmodule AiCheckerHumanizer do
   def get_humanize_result(%__MODULE__{} = client, task_id)
       when is_binary(task_id) and task_id != "" do
     case fetch_task(client, task_id, []) do
-      {:ok, task} -> {:ok, task}
+      {:ok, task, _retry_after} -> {:ok, task}
       {:error, error} -> {:error, %{error | task_id: task_id}}
     end
   end
@@ -261,51 +272,71 @@ defmodule AiCheckerHumanizer do
 
   # Polling
 
-  defp poll(client, task, key, deadline, delay, poll_interval) do
-    task_id = task["taskId"]
+  defp poll(state, task, delay) do
+    remaining = state.deadline - now()
 
-    if now() + delay >= deadline do
-      {:error,
-       %Error{
-         code: "wait_timeout",
-         message:
-           "The rewrite is still running. Fetch it later with get_humanize_result/2 " <>
-             "using task ID #{task_id}.",
-         task_id: task_id,
-         idempotency_key: key,
-         body: task
-       }}
+    if delay >= remaining do
+      {:error, wait_timeout(state, task)}
     else
       Process.sleep(delay)
-      remaining = deadline - now()
-      receive_timeout = min(remaining, client.req.options[:receive_timeout])
 
-      # Status checks don't use Req's retries so they stay within the deadline.
-      case fetch_task(client, task_id, retry: false, receive_timeout: max(receive_timeout, 1)) do
-        {:ok, next} ->
-          if terminal?(next) do
-            {:ok, next}
-          else
-            poll(client, next, key, deadline, poll_interval, poll_interval)
-          end
+      case timed_fetch(state, task["taskId"]) do
+        {:ok, next, retry_after} ->
+          if terminal?(next),
+            do: {:ok, next},
+            else: poll(state, next, next_delay(state, retry_after))
+
+        :deadline ->
+          {:error, wait_timeout(state, task)}
 
         {:error, error} ->
-          error = %{error | task_id: task_id}
-          retry_delay = max((error.retry_after || 0) * 1000, poll_interval)
+          error = %{error | task_id: task["taskId"]}
 
           cond do
-            not transient?(error) ->
-              expired_key = if error.code == "result_expired", do: nil, else: key
-              {:error, %{error | idempotency_key: expired_key}}
+            error.code == "result_expired" ->
+              {:error, error}
 
-            now() + retry_delay >= deadline ->
-              {:error, %{error | idempotency_key: key}}
+            not transient?(error) ->
+              {:error, %{error | idempotency_key: state.key}}
 
             true ->
-              poll(client, task, key, deadline, retry_delay, poll_interval)
+              delay = next_delay(state, error.retry_after)
+
+              if delay >= state.deadline - now(),
+                do: {:error, %{error | idempotency_key: state.key}},
+                else: poll(state, task, delay)
           end
       end
     end
+  end
+
+  # Runs one status check in a separate process so a slow response can't hold the
+  # caller past the deadline. Req's own retries are off for the same reason.
+  defp timed_fetch(state, task_id) do
+    remaining = max(state.deadline - now(), 1)
+    receive_timeout = min(remaining, state.client.req.options[:receive_timeout])
+    options = [retry: false, receive_timeout: receive_timeout]
+    check = Task.async(fn -> fetch_task(state.client, task_id, options) end)
+
+    case Task.yield(check, remaining) || Task.shutdown(check, :brutal_kill) do
+      {:ok, result} -> result
+      nil -> :deadline
+    end
+  end
+
+  defp next_delay(state, nil), do: state.poll_interval
+  defp next_delay(state, seconds), do: max(seconds * 1000, state.poll_interval)
+
+  defp wait_timeout(state, task) do
+    %Error{
+      code: "wait_timeout",
+      message:
+        "The rewrite is still running. Fetch it later with get_humanize_result/2 " <>
+          "using task ID #{task["taskId"]}.",
+      task_id: task["taskId"],
+      idempotency_key: state.key,
+      body: task
+    }
   end
 
   defp fetch_task(client, task_id, options) do
@@ -313,9 +344,10 @@ defmodule AiCheckerHumanizer do
 
     case request(client, [method: :get, url: path] ++ options) do
       {:ok,
-       %Req.Response{status: status, body: %{"taskId" => id, "status" => task_status} = body}}
+       %Req.Response{status: status, body: %{"taskId" => id, "status" => task_status} = body} =
+           response}
       when status in 200..299 and is_binary(id) and is_binary(task_status) ->
-        {:ok, body}
+        {:ok, body, retry_after(response)}
 
       {:ok, %Req.Response{status: status} = response} when status in 200..299 ->
         {:error, invalid_response(response)}
@@ -350,6 +382,11 @@ defmodule AiCheckerHumanizer do
 
   defp request(client, options) do
     Req.request(client.req, options)
+  rescue
+    # Finch raises when no pooled connection frees up within :pool_timeout.
+    exception in RuntimeError -> {:error, {:client_failure, exception}}
+  catch
+    :exit, reason -> {:error, {:client_failure, reason}}
   end
 
   defp submit_error({:ok, %Req.Response{status: status} = response}, key)
@@ -375,14 +412,19 @@ defmodule AiCheckerHumanizer do
   # the status and Retry-After header only. The server sends Retry-After on every 409
   # and 429, and its 409s (in_progress, busy) are both worth retrying. Every POST
   # carries an Idempotency-Key, so repeating it can't charge twice.
-  defp retry(_request, %Req.Response{status: status} = response) do
-    case {status, retry_after_header(response)} do
-      {status, nil} when status in [500, 502, 503, 504] -> true
-      {status, nil} when status in [409, 429] -> false
-      {status, seconds} when status in [409, 429, 500, 502, 503, 504] -> retry_delay(seconds)
-      _other -> false
+  defp retry(_request, %Req.Response{status: status} = response)
+       when status in [409, 429, 500, 502, 503, 504] do
+    case {Req.Response.get_header(response, "retry-after"), retry_after_header(response)} do
+      # No header: Req backs off exponentially. Only 5xx are retried this way.
+      {[], nil} -> status >= 500
+      # A date or malformed value isn't something this API sends; don't guess.
+      {_header, nil} -> false
+      {_header, seconds} when seconds <= @max_retry_after_seconds -> {:delay, seconds * 1000}
+      {_header, _too_long} -> false
     end
   end
+
+  defp retry(_request, %Req.Response{}), do: false
 
   # A timed-out detection has already used the server's whole time limit.
   defp retry(_request, %Req.TransportError{reason: :timeout}), do: false
@@ -430,6 +472,20 @@ defmodule AiCheckerHumanizer do
     }
   end
 
+  defp exception_error({:client_failure, %RuntimeError{} = exception}) do
+    %Error{
+      code: "transport_error",
+      message: "The request to AI Checker Humanizer failed: " <> Exception.message(exception)
+    }
+  end
+
+  defp exception_error({:client_failure, reason}) do
+    %Error{
+      code: "transport_error",
+      message: "The request to AI Checker Humanizer failed: " <> inspect(reason)
+    }
+  end
+
   defp exception_error(exception) do
     %Error{
       code: "invalid_response",
@@ -456,9 +512,6 @@ defmodule AiCheckerHumanizer do
       _ -> nil
     end
   end
-
-  defp retry_delay(seconds) when seconds <= @max_retry_after_seconds, do: {:delay, seconds * 1000}
-  defp retry_delay(_seconds), do: false
 
   # Validation
 
