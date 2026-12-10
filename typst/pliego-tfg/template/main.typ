@@ -205,7 +205,7 @@ que es el caso más desfavorable. Con un margen de error del 5 %:
 // En español el separador decimal es la coma. Dentro de una fórmula se
 // escribe entre comillas, ",", para que no aparezca el espacio que Typst
 // deja detrás de una coma normal.
-$ n_0 = (1","96^2 dot 0","5 dot 0","5) / 0","05^2 = 384","16 $
+$ n_0 = (1","96^2 dot 0","5 dot 0","5) / (0","05^2) = 384","16 $
 
 Es decir, harían falta 385 respuestas. Cuando la población es pequeña, por
 ejemplo, los 2000 estudiantes de una facultad, se aplica la corrección para

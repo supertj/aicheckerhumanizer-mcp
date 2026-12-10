@@ -222,7 +222,9 @@
   set document(
     title: titulo,
     author: if type(autor) == array { autor.filter(nombre => type(nombre) == str) } else if type(autor) == str { autor } else { () },
-    keywords: if type(palabras-clave) == array { palabras-clave } else { () },
+    // Los metadatos solo admiten texto: una palabra clave con formato se
+    // muestra en la página de resumen, pero no pasa al PDF.
+    keywords: if type(palabras-clave) == array { palabras-clave.filter(clave => type(clave) == str) } else { () },
   )
 
   // Un interlineado "1,5" de procesador de texto deja entre línea y línea
@@ -249,12 +251,30 @@
     [#metadata("salto") <pliego-tfg-despues-salto>]
   }
 
+  // Margen superior en valor absoluto, para saber si una marca de salto
+  // está al principio de su página (es decir, si la página no tiene nada
+  // antes de ella).
+  let margen-superior = {
+    let m = margenes-pagina
+    let valor = if type(m) == dictionary {
+      m.at("top", default: m.at("y", default: m.at("rest", default: 0pt)))
+    } else { m }
+    if type(valor) == length { valor } else { 0pt }
+  }
+
+  // Una página queda en blanco si está entre las dos marcas de un salto, o
+  // si la marca de antes del salto abre la página (por ejemplo, tras un
+  // `#pagebreak()` escrito a mano justo antes de un capítulo).
   let en-blanco(pagina) = {
     let antes = query(<pliego-tfg-antes-salto>)
     let despues = query(<pliego-tfg-despues-salto>)
-    antes.zip(despues).any(((a, d)) => (
-      a.location().page() < pagina and d.location().page() > pagina
-    ))
+    antes.zip(despues).any(((a, d)) => {
+      let pagina-antes = a.location().page()
+      let al-principio = a.location().position().y <= margen-superior + 1pt
+      d.location().page() > pagina and (
+        pagina-antes < pagina or (pagina-antes == pagina and al-principio)
+      )
+    })
   }
 
   let pie = context {
@@ -276,6 +296,8 @@
     let anteriores = capitulos.filter(h => h.location().page() < pagina)
     if anteriores.len() == 0 { return }
     let capitulo = anteriores.last()
+    // Las notas al pie del título se quedan en el título, no en la cabecera.
+    show footnote: none
     let texto = if capitulo.numbering == none {
       capitulo.body
     } else {
@@ -306,16 +328,13 @@
   )
 
   // Títulos
+  // «Capítulo» para el nivel 1 y «Sección» para el resto. La regla
+  // show-set usa el nivel efectivo (con `offset` incluido).
   set heading(
     numbering: if numerar-titulos { "1.1" } else { none },
-    // Al resolver el suplemento el nivel final aún no está calculado; se
-    // usa el campo que se haya escrito: `depth` para los títulos con "=",
-    // `level` para los creados con heading(level: ...).
-    supplement: h => {
-      let nivel = if h.has("level") { h.level } else if h.has("depth") { h.depth } else { 1 }
-      if nivel == 1 { etiquetas.capitulo } else { etiquetas.seccion }
-    },
+    supplement: etiquetas.seccion,
   )
+  show heading.where(level: 1): set heading(supplement: etiquetas.capitulo)
   show heading: set text(hyphenate: false)
   show heading: set par(justify: false)
 
@@ -385,16 +404,12 @@
     if destino == none or destino.func() != heading or destino.numbering != none or it.form != "normal" {
       return it
     }
-    let etiqueta = if it.supplement != auto {
-      it.supplement
-    } else if destino.level > 1 {
-      etiquetas.seccion
-    } else if _en-anexos.at(destino.location()) {
-      etiquetas.anexo
-    } else {
-      etiquetas.capitulo
-    }
-    link(destino.location())[#etiqueta «#destino.body»]
+    // Suplemento: el de la referencia si se da; si no, el del título
+    // (Capítulo, Sección, Anexo o el que se le haya puesto).
+    let etiqueta = if it.supplement == auto { destino.supplement } else { it.supplement }
+    if type(etiqueta) == function { etiqueta = etiqueta(destino) }
+    let separador = if etiqueta in (none, []) { [] } else { [ ] }
+    link(destino.location())[#etiqueta#separador«#destino.body»]
   }
 
   // Figuras, tablas y ecuaciones
@@ -426,20 +441,37 @@
   // que la raya final se añade como `table.hline` al final de la tabla. La
   // tabla se reconstruye una sola vez: si ya termina en una raya, se deja
   // como está. Así la tabla puede seguir partiéndose entre páginas.
+  //
+  // La cabecera es el `table.header` (todas sus filas) o, si no hay, la
+  // primera fila: va en negrita y lleva la raya fina debajo.
   set table(
     inset: (x: 0.5em, y: 0.45em),
-    stroke: (_, y) => if y == 0 { (top: 1pt, bottom: 0.5pt) } else { none },
+    stroke: (_, y) => if y == 0 { (top: 1pt) } else { none },
   )
-  show table.cell.where(y: 0): set text(weight: "bold")
   show table: it => {
     let campos = it.fields()
     let celdas = campos.remove("children")
     let _ = campos.remove("label", default: none)
     if celdas.len() > 0 and celdas.last().func() == table.hline {
-      it
-    } else {
-      table(..campos, ..celdas, table.hline(stroke: 1pt))
+      return it
     }
+    let columnas = campos.at("columns", default: 1)
+    let num-columnas = if type(columnas) == int { columnas } else if type(columnas) == array { columnas.len() } else { 1 }
+    let filas-cabecera = 1
+    if celdas.len() > 0 and celdas.first().func() == table.header {
+      let ocupadas = celdas
+        .first()
+        .children
+        .filter(c => c.func() not in (table.hline, table.vline))
+        .map(c => if c.func() == table.cell { c.at("colspan", default: 1) } else { 1 })
+        .sum(default: 0)
+      filas-cabecera = calc.max(1, calc.ceil(ocupadas / num-columnas))
+    }
+    show table.cell: celda => {
+      set text(weight: "bold") if celda.y < filas-cabecera
+      celda
+    }
+    table(..campos, ..celdas, table.hline(y: filas-cabecera, stroke: 0.5pt), table.hline(stroke: 1pt))
   }
 
   // Listas y código
@@ -581,6 +613,7 @@
   context {
     let config = _config.get()
     set heading(numbering: if config.numerar-titulos { "A.1" } else { none }, supplement: config.etiquetas.anexo)
+    show heading.where(level: 1): set heading(supplement: config.etiquetas.anexo)
     // Sin títulos numerados, el anexo sigue llevando su letra (Anexo A),
     // pero sus apartados no llevan número.
     show heading.where(level: 1): set heading(numbering: "A")

@@ -181,10 +181,10 @@ una persona y «Tutores» con varias.
   en la lista las obras citadas.
 - Haz una última lectura en voz alta de la introducción y las conclusiones,
   que es donde el tribunal se fija más. Si usaste IA generativa en algún
-  borrador, decláralo como pida tu centro. Si dudas de si algún apartado
-  suena demasiado mecánico, puedes pasarlo por un
-  [detector de IA](https://aicheckerhumanizer.com/es/detector-de-ia), uno
-  cada vez, y rehacer los que salgan con una puntuación alta.
+  borrador, decláralo como pida tu centro. Si hay apartados que te suenan
+  mecánicos, pásalos de uno en uno por un
+  [detector de IA](https://aicheckerhumanizer.com/es/detector-de-ia) y
+  reescribe los que saquen una puntuación alta.
 - El anexo de la memoria de ejemplo tiene una lista de comprobación más
   completa que puedes copiar a tu trabajo.
 

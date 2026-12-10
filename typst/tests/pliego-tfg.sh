@@ -89,17 +89,24 @@ cat > "$work/doble.typ" <<TYP
 Una sola página.
 = Dos
 Otra.
+#pagebreak()
+= Tres
+Después de un salto escrito a mano.
 TYP
 typst compile "${pkg[@]}" "$work/doble.typ" "$work/doble-{p}.png" --ppi 20
 chapter_pages="$(evaluate "$work/doble.typ" 'query(heading.where(level: 1)).map(h => h.location().page())')"
 python3 -c 'import json,sys; pages=json.loads(sys.argv[1]); bad=[p for p in pages if p % 2 == 0]; sys.exit(1 if bad else 0)' "$chapter_pages" \
   || fail "double-sided: some level-1 headings start on even pages: $chapter_pages"
-second_chapter="$(evaluate "$work/doble.typ" 'query(heading.where(level: 1)).last().location().page()')"
-blank="$work/doble-$((second_chapter - 1)).png"
-[[ -f "$blank" ]] || fail "double-sided: expected a blank page before page $second_chapter"
-whiteness="$(magick "$blank" -colorspace gray -format '%[fx:minima]' info:)"
-[[ "$whiteness" == "1" ]] || fail "double-sided: the blank page $((second_chapter - 1)) is not empty (min gray $whiteness)"
-echo "ok: double-sided chapters on odd pages, blank verso empty"
+# Every even page right before a chapter start is a blank verso here: the
+# chapters are one paragraph long, so none of them reaches its second page.
+for start in $(python3 -c 'import json,sys; print(" ".join(str(p) for p in json.loads(sys.argv[1])))' "$chapter_pages"); do
+  (( start > 2 )) || continue
+  blank="$work/doble-$((start - 1)).png"
+  [[ -f "$blank" ]] || fail "double-sided: expected page $((start - 1)) before the chapter on page $start"
+  whiteness="$(magick "$blank" -colorspace gray -format '%[fx:minima]' info:)"
+  [[ "$whiteness" == "1" ]] || fail "double-sided: page $((start - 1)) should be blank (min gray $whiteness)"
+done
+echo "ok: double-sided chapters on odd pages, blank versos empty (also after a manual #pagebreak)"
 
 # 6. Spanish APA: "y" between names, but an "&" inside a title or a publisher
 #    name is left alone.
@@ -114,15 +121,9 @@ cat > "$work/amp.typ" <<TYP
 #bibliography("amp.bib")
 TYP
 typst compile "${pkg[@]}" "$work/amp.typ" "$work/amp.pdf"
-# The PDF cannot be read back as text here, so the style itself is checked
-# through Typst's HTML export, which keeps the words.
-cp "$package_dir/apa-es.csl" "$work/"
-cat > "$work/amp-html.typ" <<'TYP'
-#set text(lang: "es")
-@dos
-#bibliography("amp.bib", style: "apa-es.csl")
-TYP
-typst compile --features html --format html "$work/amp-html.typ" "$work/amp.html" 2>/dev/null
+# The PDF cannot be read back as text here, so the same document is also
+# exported through Typst's HTML export, which keeps the words.
+typst compile "${pkg[@]}" --features html --format html "$work/amp.typ" "$work/amp.html" 2>/dev/null
 grep -q 'Pérez y López, 2020' "$work/amp.html" || fail "spanish apa: in-text citation does not use 'y'"
 grep -q 'Pérez, A. y López, J.' "$work/amp.html" || fail "spanish apa: reference list does not use 'y'"
 grep -q 'Design, &amp; development' "$work/amp.html" || fail "spanish apa: the '&' in the title was changed"
