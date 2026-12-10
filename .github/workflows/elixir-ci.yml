@@ -1,0 +1,50 @@
+name: Elixir client CI
+
+on:
+  pull_request:
+    paths:
+      - "elixir/**"
+      - ".github/workflows/elixir-ci.yml"
+  push:
+    branches: [main]
+    paths:
+      - "elixir/**"
+      - ".github/workflows/elixir-ci.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        include:
+          # Oldest versions mix.exs allows, and the versions used to build the package.
+          - elixir: "1.15.8"
+            otp: "26.2"
+          - elixir: "1.20.5"
+            otp: "29.2"
+            latest: true
+    defaults:
+      run:
+        working-directory: elixir
+    env:
+      MIX_ENV: test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+      - run: mix deps.get --check-locked
+      - run: mix compile --warnings-as-errors
+      - run: mix test
+      - if: matrix.latest
+        run: mix format --check-formatted
+      - if: matrix.latest
+        run: MIX_ENV=dev mix docs
+      - if: matrix.latest
+        run: mix hex.build

@@ -97,12 +97,13 @@ Detection costs 1 credit per scored word when the detector returns a verdict. Fo
 
 MCP and REST share one API key and one credit balance. Word limits, concurrency limits and idempotency work the same way on both.
 
-## LangChain and Hermes Agent
+## LangChain, Hermes Agent and Elixir
 
-This repository also has two integrations that call the REST API directly:
+This repository also has integrations that call the REST API directly:
 
 - [`langchain/`](langchain/): the `langchain-aicheckerhumanizer` package on [PyPI](https://pypi.org/project/langchain-aicheckerhumanizer/). `AICheckerHumanizerToolkit` gives you detection, rewriting and result lookup as LangChain tools, with sync and async calls.
 - [`hermes/`](hermes/): a plugin for Hermes Agent with the same four tools as the MCP server. Install it with `hermes plugins install 'https://github.com/supertj/aicheckerhumanizer-mcp#hermes'`.
+- [`elixir/`](elixir/): the `ai_checker_humanizer` Hex package, a Req-based client with `detect/3`, `humanize/3`, `get_humanize_result/2` and `balance/1`.
 
 ## Links
 
